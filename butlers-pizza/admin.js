@@ -19,6 +19,14 @@
     const accountConfirmationButton = document.querySelector("#account-confirmation-button");
     const accountChangeMessage = document.querySelector("#account-change-message");
     const accountChangeForm = document.querySelector("#account-change-form");
+    const orderModeForm = document.querySelector("#order-mode-form");
+    const orderModeSelect = document.querySelector("#order-mode-select");
+    const orderModePassword = document.querySelector("#order-mode-password");
+    const orderModeCurrent = document.querySelector("#order-mode-current");
+    const orderModeMessage = document.querySelector("#order-mode-message");
+    const orderModeChange = document.querySelector("#order-mode-change");
+    const orderModeConfirm = document.querySelector("#order-mode-confirm");
+    const orderModeConfirmText = document.querySelector("#order-mode-confirm-text");
     const preview = document.querySelector("#page-preview");
     const pageSelect = document.querySelector("#page-select");
     const selectionTitle = document.querySelector("#selection-title");
@@ -38,8 +46,9 @@
     const contentApi = window.ButlersAdminContent;
     const photoDownloads = document.querySelector("#photo-downloads");
     const photoDownloadStatus = document.querySelector("#photo-download-status");
-    let activeResetToken = "";
     let activeSelection = null;
+    let currentOrderMode = "heartland";
+    let adminInitialized = false;
 
     const showMessage = (element, message) => {
         element.textContent = message;
@@ -123,8 +132,77 @@
         authPanel.hidden = true;
         editorShell.hidden = false;
         renderAccountSettings();
+        refreshOrderMode();
         loadSelectedPage();
     };
+
+    const refreshOrderMode = async () => {
+        try {
+            const response = await fetch("/api/order-settings", { cache: "no-store" });
+            if (!response.ok) throw new Error("Could not load ordering settings.");
+            const settings = await response.json();
+            currentOrderMode = settings.mode;
+            adminInitialized = settings.initialized;
+            orderModeSelect.value = settings.mode;
+            orderModeCurrent.textContent = `Current provider: ${settings.mode === "website" ? "Website ordering" : "Heartland"}`;
+            orderModeSelect.disabled = !settings.configured;
+            orderModeChange.disabled = !settings.configured;
+            orderModeMessage.hidden = true;
+            if (!settings.configured) showMessage(orderModeMessage, "Configure ADMIN_PASSWORD on the server to enable switching.");
+        } catch (error) {
+            orderModeSelect.disabled = true;
+            orderModeChange.disabled = true;
+            showMessage(orderModeMessage, "Could not load ordering settings.");
+        }
+    };
+
+    orderModeForm.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        if (orderModeSelect.value === currentOrderMode) {
+            showMessage(orderModeMessage, "That provider is already active.");
+            return;
+        }
+        if (!adminInitialized) {
+            try {
+                const account = readAccount();
+                if (!account || await hashSecret(orderModePassword.value, account.salt) !== account.passwordHash) {
+                    showMessage(orderModeMessage, "Incorrect admin password.");
+                    return;
+                }
+            } catch (error) {
+                showMessage(orderModeMessage, "Could not verify the local admin account.");
+                return;
+            }
+        }
+        orderModeMessage.hidden = true;
+        orderModeConfirmText.textContent = `Are you sure you want to switch to ${orderModeSelect.value === "website" ? "website ordering" : "Heartland"}?`;
+        orderModeConfirm.showModal();
+    });
+
+    document.querySelector("#order-mode-no").addEventListener("click", () => orderModeConfirm.close());
+    document.querySelector("#order-mode-yes").addEventListener("click", async () => {
+        const yesButton = document.querySelector("#order-mode-yes");
+        yesButton.disabled = true;
+        try {
+            const response = await fetch("/api/order-settings", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ mode: orderModeSelect.value, password: orderModePassword.value })
+            });
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.error || "Could not switch ordering provider.");
+            orderModePassword.value = "";
+            orderModeConfirm.close();
+            await refreshOrderMode();
+            showMessage(orderModeMessage, "Ordering provider updated for all customers.");
+            loadSelectedPage();
+        } catch (error) {
+            orderModeConfirm.close();
+            showMessage(orderModeMessage, error.message || "Could not switch ordering provider.");
+        } finally {
+            yesButton.disabled = false;
+        }
+    });
 
     const consumeAccountChangeConfirmation = async (account) => {
         const params = new URLSearchParams(location.search);
@@ -187,22 +265,19 @@
         if (!token) {
             return false;
         }
-        const account = readAccount();
-        const resetValid = account?.resetTokenHash
-            && account.resetExpires > Date.now()
-            && await hashSecret(token, account.resetSalt) === account.resetTokenHash;
-        if (!resetValid) {
-            showLogin();
-            showMessage(resetMessage, "This local reset link is invalid or has expired.");
-            return true;
-        }
-        activeResetToken = token;
-        authPanel.hidden = false;
-        setupForm.hidden = true;
-        loginForm.hidden = true;
-        resetForm.hidden = false;
-        editorShell.hidden = true;
+        showLogin();
+        showMessage(resetMessage, "Password reset requires access to the server. Contact the site administrator.");
         return true;
+    };
+
+    const verifyServerPassword = async (password) => {
+        const response = await fetch("/api/admin/verify", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ password })
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || "Could not verify the admin password.");
     };
 
     const currentPageContent = (content, key) => {
@@ -614,7 +689,7 @@
 
     const renderEditor = () => {
         const doc = preview.contentDocument;
-        const pageApi = preview.contentWindow.ButlersAdminContent;
+        const pageApi = doc ? preview.contentWindow.ButlersAdminContent : null;
         if (!doc || !pageApi) {
             selectionMessage.textContent = "The preview did not load the content editor helper.";
             return;
@@ -1035,8 +1110,9 @@
                 return;
             }
             const doc = preview.contentDocument;
-            const ready = doc && doc.readyState !== "loading" && doc.location.pathname.endsWith(pageName)
-                && doc.querySelector("main") && preview.contentWindow.ButlersAdminContent;
+            const pageApi = doc && preview.contentWindow.ButlersAdminContent;
+            const ready = doc && doc.readyState !== "loading" && pageApi && pageApi.pageKey(doc) === pageName
+                && doc.querySelector("main");
             if (ready) {
                 renderEditor();
             } else {
@@ -1070,7 +1146,8 @@
                     || !preview.contentWindow.ButlersAdminContent || doc.location.href === "about:blank") {
                     return;
                 }
-                const name = doc.location.pathname.substring(doc.location.pathname.lastIndexOf("/") + 1) || "index.html";
+                const page = doc.location.pathname.substring(doc.location.pathname.lastIndexOf("/") + 1) || "index";
+                const name = page.endsWith(".html") ? page : `${page}.html`;
                 if (Array.from(pageSelect.options).some((option) => option.value === name)) {
                     pageSelect.value = name;
                     document.querySelector("#open-page-link").href = name;
@@ -1227,6 +1304,7 @@
         }
         try {
             const account = { email };
+            await verifyServerPassword(password);
             await setPassword(account, password);
             localStorage.setItem(accountKey, JSON.stringify(account));
             showLogin();
@@ -1234,7 +1312,7 @@
             showMessage(loginMessage, "Local admin account created. Sign in to continue.");
         } catch (error) {
             console.error("Could not create the local demo account.", error);
-            showMessage(message, "Could not create the account. This browser may not support Web Crypto.");
+            showMessage(message, error.message || "Could not create the account.");
         }
     });
 
@@ -1250,81 +1328,37 @@
         const passwordInput = loginForm.elements.password;
         try {
             const account = readAccount();
-            const suppliedHash = account ? await hashSecret(passwordInput.value, account.salt) : "";
-            if (!account || emailInput.value.trim().toLowerCase() !== account.email || suppliedHash !== account.passwordHash) {
+            const settingsResponse = await fetch("/api/order-settings", { cache: "no-store" });
+            if (!settingsResponse.ok) throw new Error("Could not check the server admin account.");
+            const settings = await settingsResponse.json();
+            const localPasswordMatches = account && await hashSecret(passwordInput.value, account.salt) === account.passwordHash;
+            if (!account || emailInput.value.trim().toLowerCase() !== account.email || (!settings.initialized && !localPasswordMatches)) {
                 emailInput.setAttribute("aria-invalid", "true");
                 passwordInput.setAttribute("aria-invalid", "true");
                 showMessage(loginMessage, "Wrong email or password.");
                 adminPrompt.hidden = false;
                 return;
             }
+            await verifyServerPassword(passwordInput.value);
+            if (!localPasswordMatches) {
+                await setPassword(account, passwordInput.value);
+                localStorage.setItem(accountKey, JSON.stringify(account));
+            }
             sessionStorage.setItem(sessionKey, "active");
             showEditor();
         } catch (error) {
             console.error("Could not verify the local demo login.", error);
-            showMessage(loginMessage, "Login could not be verified in this browser.");
+            showMessage(loginMessage, error.message || "Login could not be verified.");
         }
     });
 
     document.querySelector("#reset-request-button").addEventListener("click", async () => {
-        const email = loginForm.elements.email.value.trim().toLowerCase();
-        try {
-            const account = readAccount();
-            if (account && email === account.email) {
-                const token = createToken();
-                account.resetSalt = createSalt();
-                account.resetTokenHash = await hashSecret(token, account.resetSalt);
-                account.resetExpires = Date.now() + 30 * 60 * 1000;
-                localStorage.setItem(accountKey, JSON.stringify(account));
-                const resetUrl = new URL("admin.html", location.href);
-                resetUrl.searchParams.set("reset", token);
-                resetMessage.replaceChildren();
-                resetMessage.append("Demo reset link (not emailed): ");
-                const resetLink = document.createElement("a");
-                resetLink.href = resetUrl.href;
-                resetLink.textContent = "Open password reset";
-                resetMessage.append(resetLink);
-                resetMessage.hidden = false;
-            } else {
-                showMessage(resetMessage, "If this email belongs to the local admin, a reset link would be sent. This demo cannot send email.");
-            }
-        } catch (error) {
-            console.error("Could not create the local reset link.", error);
-            showMessage(resetMessage, "Could not create a reset link in this browser.");
-        }
+        showMessage(resetMessage, "Password reset requires access to the server. Contact the site administrator.");
     });
 
     resetForm.addEventListener("submit", async (event) => {
         event.preventDefault();
-        const formData = new FormData(resetForm);
-        const password = String(formData.get("password"));
-        const confirmPassword = String(formData.get("confirm-password"));
-        const message = document.querySelector("#reset-form-message");
-        if (password.length < 12 || password !== confirmPassword) {
-            showMessage(message, password.length < 12
-                ? "Use a password with at least 12 characters."
-                : "The passwords do not match.");
-            return;
-        }
-        try {
-            const account = readAccount();
-            const tokenIsValid = account?.resetTokenHash
-                && account.resetExpires > Date.now()
-                && await hashSecret(activeResetToken, account.resetSalt) === account.resetTokenHash;
-            if (!tokenIsValid) {
-                showMessage(message, "This local reset link is invalid or has expired.");
-                return;
-            }
-            delete account.resetTokenHash;
-            delete account.resetSalt;
-            delete account.resetExpires;
-            await setPassword(account, password);
-            localStorage.setItem(accountKey, JSON.stringify(account));
-            location.href = "admin.html";
-        } catch (error) {
-            console.error("Could not reset the local demo password.", error);
-            showMessage(message, "Could not reset the password in this browser.");
-        }
+        showMessage(document.querySelector("#reset-form-message"), "Password reset requires access to the server.");
     });
 
     accountChangeStart.addEventListener("click", () => {
@@ -1372,6 +1406,7 @@
 
         const formData = new FormData(accountChangeForm);
         const email = String(formData.get("email")).trim().toLowerCase();
+        const currentPassword = String(formData.get("current-password"));
         const password = String(formData.get("password"));
         const confirmPassword = String(formData.get("confirm-password"));
         if (password.length < 12) {
@@ -1389,6 +1424,20 @@
                 showMessage(accountChangeMessage, "The local admin account could not be found.");
                 return;
             }
+            if (!adminInitialized) {
+                if (await hashSecret(currentPassword, account.salt) !== account.passwordHash) {
+                    throw new Error("Incorrect current admin password.");
+                }
+                await verifyServerPassword(currentPassword);
+                adminInitialized = true;
+            }
+            const response = await fetch("/api/admin/password", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ currentPassword, newPassword: password })
+            });
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.error || "Could not update the admin password.");
             account.email = email;
             delete account.loginChangeTokenHash;
             delete account.loginChangeTokenSalt;
@@ -1402,7 +1451,7 @@
             showMessage(accountChangeMessage, "Admin login updated. Use the new email and password next time you log in.");
         } catch (error) {
             console.error("Could not update the local admin login.", error);
-            showMessage(accountChangeMessage, "Could not update the admin login. Browser storage may be unavailable.");
+            showMessage(accountChangeMessage, error.message || "Could not update the admin login.");
         }
     });
 

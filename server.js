@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const express = require('express');
 const cheerio = require('cheerio');
 const nodemailer = require('nodemailer');
@@ -10,6 +11,9 @@ if (fs.existsSync(envFile)) process.loadEnvFile(envFile);
 const SITE_DIR = path.join(__dirname, 'butlers-pizza');
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const ORDERS_FILE = path.join(DATA_DIR, 'orders.jsonl');
+const ORDER_SETTINGS_FILE = path.join(DATA_DIR, 'order-settings.json');
+const ADMIN_AUTH_FILE = path.join(DATA_DIR, 'admin-auth.json');
+const HEARTLAND_URL = 'https://butlerspizza.hrpos.heartland.us/menu';
 const PORT = process.env.PORT || 8080;
 const TAX_RATE = parseFloat(process.env.TAX_RATE || '0.07');
 const ORDER_EMAIL = process.env.ORDER_EMAIL || '3dbutlerpizza@att.net';
@@ -136,27 +140,143 @@ app.use(express.json({ limit: '50kb' }));
 const PARTIALS_DIR = path.join(__dirname, 'partials');
 const NAV_PAGES = ['menu', 'specials', 'about', 'catering', 'faq', 'order'];
 
+function localAdminSetupAllowed(req) {
+  return process.env.NODE_ENV !== 'production'
+    && !req.get('x-forwarded-for') && !req.get('x-forwarded-host') && !req.get('x-forwarded-proto')
+    && ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
+}
+
+function adminPasswordConfigured() {
+  return fs.existsSync(ADMIN_AUTH_FILE) || !!process.env.ADMIN_PASSWORD || !!process.env.ORDER_SETTINGS_PASSWORD;
+}
+
+function storeAdminPassword(password) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const hash = crypto.scryptSync(password, salt, 64).toString('hex');
+  const temporaryFile = `${ADMIN_AUTH_FILE}.${crypto.randomBytes(8).toString('hex')}.tmp`;
+  fs.writeFileSync(temporaryFile, JSON.stringify({ salt, hash }), { mode: 0o600 });
+  fs.renameSync(temporaryFile, ADMIN_AUTH_FILE);
+}
+
+function verifyAdminPassword(req, password) {
+  if (typeof password !== 'string' || password.length < 12 || password.length > 1024) return false;
+  if (fs.existsSync(ADMIN_AUTH_FILE)) {
+    const stored = JSON.parse(fs.readFileSync(ADMIN_AUTH_FILE, 'utf8'));
+    const expected = Buffer.from(stored.hash, 'hex');
+    const actual = crypto.scryptSync(password, stored.salt, 64);
+    return expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
+  }
+  const configured = process.env.ADMIN_PASSWORD || process.env.ORDER_SETTINGS_PASSWORD;
+  if (!configured) {
+    if (!localAdminSetupAllowed(req)) return false;
+    storeAdminPassword(password);
+    return true;
+  }
+  const hash = (value) => crypto.createHash('sha256').update(value).digest();
+  return crypto.timingSafeEqual(hash(password), hash(configured));
+}
+
+function orderMode() {
+  try {
+    return JSON.parse(fs.readFileSync(ORDER_SETTINGS_FILE, 'utf8')).mode === 'website' ? 'website' : 'heartland';
+  } catch (error) {
+    if (error.code !== 'ENOENT') console.error('Could not read order settings:', error.message);
+    return 'heartland';
+  }
+}
+
 function renderPage(file) {
   const page = path.basename(file, '.html');
   let html = fs.readFileSync(file, 'utf8');
-  if (!html.includes('<!--include:')) return html;
-  const partial = (name) => fs.readFileSync(path.join(PARTIALS_DIR, name + '.html'), 'utf8').trimEnd();
-  let header = partial('header');
-  if (NAV_PAGES.includes(page)) {
-    header = header.replace(new RegExp(`(<a href="${page}\\.html")`), '$1 aria-current="page"');
+  if (html.includes('<!--include:')) {
+    const partial = (name) => fs.readFileSync(path.join(PARTIALS_DIR, name + '.html'), 'utf8').trimEnd();
+    let header = partial('header');
+    if (NAV_PAGES.includes(page)) {
+      header = header.replace(new RegExp(`(<a href="/${page}")`), '$1 aria-current="page"');
+    }
+    html = html.replace('<!--include:header-->', () => header).replace('<!--include:footer-->', () => partial('footer'));
   }
-  return html.replace('<!--include:header-->', () => header).replace('<!--include:footer-->', () => partial('footer'));
+  return orderMode() === 'heartland' ? html.replaceAll('href="/order"', `href="${HEARTLAND_URL}"`) : html;
 }
 
-app.get(/^\/(?:([\w-]+)\.html)?$/, (req, res, next) => {
-  const file = path.join(SITE_DIR, (req.params[0] || 'index') + '.html');
+app.use((req, res, next) => {
+  let pathname;
+  try { pathname = decodeURIComponent(req.path); } catch { return res.sendStatus(400); }
+  if (/^\/order(?:\.html)?\/*$/i.test(pathname) && orderMode() === 'heartland') {
+    return res.redirect(302, HEARTLAND_URL);
+  }
+  next();
+});
+
+app.get(/^\/(?:([\w-]+)(?:\.html)?)?$/, (req, res, next) => {
+  const page = req.params[0] || 'index';
+  if (req.path.endsWith('.html') && (page === 'index' || NAV_PAGES.includes(page))) {
+    const query = req.originalUrl.slice(req.path.length);
+    return res.redirect(301, (page === 'index' ? '/' : '/' + page) + query);
+  }
+  const file = path.join(SITE_DIR, page + '.html');
   if (!fs.existsSync(file)) return next();
   res.type('html').send(renderPage(file));
 });
 
 app.get('/api/config', (req, res) => res.json({ api: true, cardEnabled: !!stripe, taxRate: TAX_RATE }));
 
+app.get('/api/order-settings', (req, res) => {
+  const initialized = adminPasswordConfigured();
+  res.set('Cache-Control', 'no-store').json({ mode: orderMode(), configured: initialized || localAdminSetupAllowed(req), initialized });
+});
+
+app.post('/api/order-settings', rateLimit, (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  if (!['heartland', 'website'].includes(req.body?.mode)) return res.status(400).json({ error: 'Invalid ordering option.' });
+  if (!adminPasswordConfigured() && !localAdminSetupAllowed(req)) return res.status(503).json({ error: 'The admin password is not configured on the server.' });
+  try {
+    if (!verifyAdminPassword(req, req.body?.password)) return res.status(401).json({ error: 'Incorrect admin password.' });
+  } catch (error) {
+    console.error('Could not verify admin password:', error.message);
+    return res.status(500).json({ error: 'Could not verify admin password.' });
+  }
+  try {
+    const temporaryFile = `${ORDER_SETTINGS_FILE}.${crypto.randomBytes(8).toString('hex')}.tmp`;
+    fs.writeFileSync(temporaryFile, JSON.stringify({ mode: req.body.mode }));
+    fs.renameSync(temporaryFile, ORDER_SETTINGS_FILE);
+    res.json({ mode: req.body.mode });
+  } catch (error) {
+    console.error('Could not save order settings:', error.message);
+    res.status(500).json({ error: 'Could not save ordering settings.' });
+  }
+});
+
+app.post('/api/admin/verify', rateLimit, (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  if (!adminPasswordConfigured() && !localAdminSetupAllowed(req)) return res.status(503).json({ error: 'Set ADMIN_PASSWORD on the server before signing in.' });
+  try {
+    if (!verifyAdminPassword(req, req.body?.password)) return res.status(401).json({ error: 'Incorrect admin password.' });
+    res.json({ ok: true });
+  } catch (error) {
+    console.error('Could not verify admin password:', error.message);
+    res.status(500).json({ error: 'Could not verify admin password.' });
+  }
+});
+
+app.post('/api/admin/password', rateLimit, (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  if (!adminPasswordConfigured()) return res.status(503).json({ error: 'The admin password is not configured on the server.' });
+  if (typeof req.body?.newPassword !== 'string' || req.body.newPassword.length < 12 || req.body.newPassword.length > 1024) {
+    return res.status(400).json({ error: 'Use a password between 12 and 1024 characters.' });
+  }
+  try {
+    if (!verifyAdminPassword(req, req.body?.currentPassword)) return res.status(401).json({ error: 'Incorrect current admin password.' });
+    storeAdminPassword(req.body.newPassword);
+    res.json({ ok: true });
+  } catch (error) {
+    console.error('Could not change admin password:', error.message);
+    res.status(500).json({ error: 'Could not change admin password.' });
+  }
+});
+
 app.post('/api/order', rateLimit, async (req, res) => {
+  if (orderMode() !== 'website') return res.status(403).json({ error: 'Please order through Heartland.' });
   try {
     const order = buildOrder(req.body);
     order.number = 'BP-' + String(++counter).padStart(4, '0');
@@ -176,8 +296,8 @@ app.post('/api/order', rateLimit, async (req, res) => {
           ...(order.tax ? [{ quantity: 1, price_data: { currency: 'usd', unit_amount: order.tax, product_data: { name: 'Sales tax' } } }] : [])
         ],
         metadata: { order: order.number, name: order.name, phone: order.phone },
-        success_url: `${origin}/order.html?session_id={CHECKOUT_SESSION_ID}`,
-        cancel_url: `${origin}/order.html`
+        success_url: `${origin}/order?session_id={CHECKOUT_SESSION_ID}`,
+        cancel_url: `${origin}/order`
       });
       pending.set(session.id, order);
       return res.json({ url: session.url });

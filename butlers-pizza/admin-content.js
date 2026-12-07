@@ -8,7 +8,8 @@
 
     const pageKey = (doc = document) => {
         const currentPath = new URL(doc.location.href).pathname;
-        return currentPath.substring(currentPath.lastIndexOf("/") + 1) || "index.html";
+        const page = currentPath.substring(currentPath.lastIndexOf("/") + 1) || "index";
+        return page.endsWith(".html") ? page : `${page}.html`;
     };
 
     const getPosterGroups = (doc = document) => {

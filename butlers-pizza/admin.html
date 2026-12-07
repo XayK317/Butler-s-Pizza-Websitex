@@ -9,10 +9,10 @@
 </head>
 <body>
     <main class="admin-shell">
-        <a class="back-link" href="index.html">Back to Butler's Pizza</a>
+        <a class="back-link" href="/">Back to Butler's Pizza</a>
         <section class="auth-panel" id="auth-panel">
             <h1>Local Admin Demo</h1>
-            <p class="demo-warning"><strong>Local demo only.</strong> The account and content are saved in this browser. This is not secure authentication, changes do not publish to other devices, and password reset links are simulated instead of emailed.</p>
+            <p class="demo-warning"><strong>Local content editor.</strong> Page edits are saved only in this browser and do not publish to other devices. The admin password is verified by the server and is also used for online ordering settings.</p>
 
             <form id="setup-form" hidden>
                 <h2>Create this browser's admin account</h2>
@@ -40,7 +40,7 @@
                 <button type="submit">Admin log in</button>
                 <p class="form-message" id="login-message" role="alert" hidden></p>
                 <p class="admin-prompt" id="admin-prompt" hidden>Are you sure you're the admin?</p>
-                <button class="secondary-button" id="reset-request-button" type="button">Send reset link to email</button>
+                <button class="secondary-button" id="reset-request-button" type="button">Forgot admin password?</button>
                 <p class="form-message" id="reset-message" role="status" hidden></p>
             </form>
 
@@ -62,7 +62,7 @@
             <header class="editor-header">
                 <div>
                     <h1>Content editor</h1>
-                    <p>Changes are saved only in this browser.</p>
+                    <p>Page edits are saved only in this browser.</p>
                 </div>
                 <button class="secondary-button" id="logout-button" type="button">Log out</button>
             </header>
@@ -147,6 +147,24 @@
                         <p class="selection-message" id="selection-message" role="status"></p>
                     </section>
 
+                    <details class="list-manager account-manager" id="order-settings">
+                        <summary>Online ordering</summary>
+                        <p id="order-mode-current">Loading ordering settings...</p>
+                        <form id="order-mode-form">
+                            <label>Ordering provider
+                                <select id="order-mode-select" disabled>
+                                    <option value="heartland">Heartland</option>
+                                    <option value="website">Website ordering</option>
+                                </select>
+                            </label>
+                            <label>Ordering settings password (admin password)
+                                <input id="order-mode-password" type="password" autocomplete="current-password" required>
+                            </label>
+                            <button type="submit" id="order-mode-change" disabled>Switch provider</button>
+                            <p class="form-message" id="order-mode-message" role="status" hidden></p>
+                        </form>
+                    </details>
+
                     <details class="list-manager account-manager" id="account-manager">
                         <summary>Admin account</summary>
                         <p id="account-email-display"></p>
@@ -158,6 +176,9 @@
                             <form id="account-change-form" hidden>
                                 <label>New admin email
                                     <input id="account-change-email" name="email" type="email" autocomplete="email" required>
+                                </label>
+                                <label>Current admin password
+                                    <input name="current-password" type="password" autocomplete="current-password" required>
                                 </label>
                                 <label>New password
                                     <input name="password" type="password" autocomplete="new-password" minlength="12" required>
@@ -172,6 +193,14 @@
                 </aside>
                 <iframe class="page-preview" id="page-preview" title="Selected website page preview"></iframe>
             </div>
+            <dialog id="order-mode-confirm" aria-labelledby="order-mode-confirm-title">
+                <h2 id="order-mode-confirm-title">Switch ordering provider?</h2>
+                <p id="order-mode-confirm-text"></p>
+                <div class="dialog-actions">
+                    <button class="secondary-button" type="button" id="order-mode-no">No</button>
+                    <button type="button" id="order-mode-yes">Yes</button>
+                </div>
+            </dialog>
         </section>
     </main>
     <script src="admin-content.js"></script>

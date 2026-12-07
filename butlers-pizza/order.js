@@ -89,7 +89,7 @@
   async function loadMenu() {
     const status = $('menu-status');
     try {
-      const menu = await loadFrame('menu.html');
+      const menu = await loadFrame('/menu');
       categories = Array.from(menu.doc.querySelectorAll('.menu-category')).map((section) => ({
         id: section.id,
         title: (section.querySelector('h2')?.textContent || section.id).trim(),
@@ -99,7 +99,7 @@
       menu.frame.remove();
 
       try {
-        const sp = await loadFrame('specials.html');
+        const sp = await loadFrame('/specials');
         const lunchItems = readItems(sp.doc, '.menu-columns div.menu-item');
         const existing = categories.find((c) => c.lunch);
         if (existing) {
@@ -457,7 +457,7 @@
     fetch('/api/order-status?session_id=' + encodeURIComponent(paidSession))
       .then((r) => r.json().then((d) => ({ ok: r.ok, d })))
       .then(({ ok, d }) => {
-        if (ok) { history.replaceState(null, '', 'order.html'); finishOrder(d.order); }
+        if (ok) { history.replaceState(null, '', '/order'); finishOrder(d.order); }
       }).catch(() => {});
   }
 

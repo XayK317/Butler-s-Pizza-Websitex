@@ -162,6 +162,25 @@ textarea {
     margin-top: 10px;
 }
 
+#order-mode-confirm {
+    width: min(420px, calc(100% - 32px));
+    padding: 24px;
+    border: 1px solid #8e8879;
+    border-radius: 8px;
+    background: #292725;
+    color: #f4efdb;
+}
+
+#order-mode-confirm::backdrop {
+    background: rgb(0 0 0 / 70%);
+}
+
+.dialog-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 10px;
+}
+
 #reset-request-button {
     display: block;
     margin-top: 10px;
