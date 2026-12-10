@@ -14,6 +14,7 @@ process.env.NODE_ENV = 'test';
 const app = require('../server');
 
 test('published site content is private to the admin for writes and persists for public reads', async () => {
+  await app.ready;
   const server = app.listen(0);
   await new Promise((resolve) => server.once('listening', resolve));
   const { port } = server.address();
@@ -82,6 +83,7 @@ test('published site content is private to the admin for writes and persists for
 
 test('admin password reset tokens expire, are single-use, and replace the server password', async () => {
   fs.mkdirSync(dataDirectory, { recursive: true });
+  await app.ready;
   const server = app.listen(0);
   await new Promise((resolve) => server.once('listening', resolve));
   const { port } = server.address();

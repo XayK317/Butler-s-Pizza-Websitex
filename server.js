@@ -4,17 +4,13 @@ const crypto = require('crypto');
 const express = require('express');
 const cheerio = require('cheerio');
 const nodemailer = require('nodemailer');
+const { createDataStore } = require('./data-store');
 
 const envFile = path.join(__dirname, '.env');
 if (fs.existsSync(envFile)) process.loadEnvFile(envFile);
 
 const SITE_DIR = path.join(__dirname, 'butlers-pizza');
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
-const ORDERS_FILE = path.join(DATA_DIR, 'orders.jsonl');
-const ORDER_SETTINGS_FILE = path.join(DATA_DIR, 'order-settings.json');
-const ADMIN_AUTH_FILE = path.join(DATA_DIR, 'admin-auth.json');
-const SITE_CONTENT_FILE = path.join(DATA_DIR, 'site-content.json');
-const ADMIN_RESET_FILE = path.join(DATA_DIR, 'admin-reset.json');
 const HEARTLAND_URL = 'https://butlerspizza.hrpos.heartland.us/menu';
 const PORT = process.env.PORT || 8080;
 const TAX_RATE = parseFloat(process.env.TAX_RATE || '0.07');
@@ -25,6 +21,11 @@ const ADMIN_SESSION_TTL = 8 * 60 * 60 * 1000;
 const ADMIN_RESET_TTL = 15 * 60 * 1000;
 const MAX_SITE_CONTENT_BYTES = 2 * 1024 * 1024;
 const adminSessions = new Map();
+const dataStore = createDataStore({ dataDir: DATA_DIR });
+let adminAuthRecord = null;
+let activeOrderMode = 'heartland';
+const pending = new Map();
+const emailed = new Set();
 const stripe = process.env.STRIPE_SECRET_KEY ? require('stripe')(process.env.STRIPE_SECRET_KEY) : null;
 const mailer = process.env.SMTP_HOST
   ? nodemailer.createTransport({
@@ -35,11 +36,11 @@ const mailer = process.env.SMTP_HOST
     })
   : null;
 
-fs.mkdirSync(DATA_DIR, { recursive: true });
-
-const pending = new Map();
-const emailed = new Set();
-let counter = fs.existsSync(ORDERS_FILE) ? fs.readFileSync(ORDERS_FILE, 'utf8').split('\n').filter(Boolean).length : 0;
+const storageReady = dataStore.initialize().then(async () => {
+  adminAuthRecord = await dataStore.getState('admin_auth');
+  const settings = await dataStore.getState('order_settings', { mode: 'heartland' });
+  activeOrderMode = settings?.mode === 'website' ? 'website' : 'heartland';
+});
 
 const cents = (n) => Math.round(n * 100);
 const money = (c) => '$' + (c / 100).toFixed(2);
@@ -117,8 +118,9 @@ const toClient = (o) => ({
 
 async function sendOrderEmail(o) {
   if (emailed.has(o.number)) return;
+  const saved = await dataStore.appendOrder(o);
+  if (!saved) return;
   emailed.add(o.number);
-  fs.appendFileSync(ORDERS_FILE, JSON.stringify(o) + '\n');
   if (!mailer) { console.log('[order - email not configured]\n' + orderText(o)); return; }
   try {
     await mailer.sendMail({
@@ -149,6 +151,16 @@ app.use(express.json({ limit: '50kb' }));
 const PARTIALS_DIR = path.join(__dirname, 'partials');
 const NAV_PAGES = ['menu', 'specials', 'about', 'catering', 'faq', 'order'];
 
+app.use(async (req, res, next) => {
+  try {
+    await storageReady;
+    next();
+  } catch (error) {
+    console.error('Persistent storage is unavailable:', error.message);
+    res.status(503).json({ error: 'The site data store is unavailable. Please try again later.' });
+  }
+});
+
 function localAdminSetupAllowed(req) {
   return process.env.NODE_ENV !== 'production'
     && !req.get('x-forwarded-for') && !req.get('x-forwarded-host') && !req.get('x-forwarded-proto')
@@ -156,15 +168,15 @@ function localAdminSetupAllowed(req) {
 }
 
 function adminPasswordConfigured() {
-  return fs.existsSync(ADMIN_AUTH_FILE) || !!process.env.ADMIN_PASSWORD || !!process.env.ORDER_SETTINGS_PASSWORD;
+  return Boolean(adminAuthRecord || process.env.ADMIN_PASSWORD || process.env.ORDER_SETTINGS_PASSWORD);
 }
 
-function storeAdminPassword(password) {
+async function storeAdminPassword(password) {
   const salt = crypto.randomBytes(16).toString('hex');
   const hash = crypto.scryptSync(password, salt, 64).toString('hex');
-  const temporaryFile = `${ADMIN_AUTH_FILE}.${crypto.randomBytes(8).toString('hex')}.tmp`;
-  fs.writeFileSync(temporaryFile, JSON.stringify({ salt, hash }), { mode: 0o600 });
-  fs.renameSync(temporaryFile, ADMIN_AUTH_FILE);
+  const record = { salt, hash };
+  await dataStore.setState('admin_auth', record);
+  adminAuthRecord = record;
 }
 
 function adminSessionId(req) {
@@ -252,35 +264,6 @@ function validateSiteContent(content) {
   return safeContent;
 }
 
-function readSiteContent() {
-  try {
-    return JSON.parse(fs.readFileSync(SITE_CONTENT_FILE, 'utf8'));
-  } catch (error) {
-    if (error.code === 'ENOENT') return {};
-    throw error;
-  }
-}
-
-function writeSiteContent(content) {
-  const temporaryFile = `${SITE_CONTENT_FILE}.${crypto.randomBytes(8).toString('hex')}.tmp`;
-  fs.writeFileSync(temporaryFile, JSON.stringify(content), { mode: 0o600 });
-  fs.renameSync(temporaryFile, SITE_CONTENT_FILE);
-}
-
-function writeAdminReset(reset) {
-  const temporaryFile = `${ADMIN_RESET_FILE}.${crypto.randomBytes(8).toString('hex')}.tmp`;
-  fs.writeFileSync(temporaryFile, JSON.stringify(reset), { mode: 0o600 });
-  fs.renameSync(temporaryFile, ADMIN_RESET_FILE);
-}
-
-function removeAdminReset() {
-  try {
-    fs.unlinkSync(ADMIN_RESET_FILE);
-  } catch (error) {
-    if (error.code !== 'ENOENT') throw error;
-  }
-}
-
 function passwordResetUrl(token) {
   const baseUrl = process.env.PUBLIC_SITE_URL?.trim();
   if (!baseUrl) {
@@ -301,31 +284,21 @@ function passwordResetUrl(token) {
   return resetUrl.toString();
 }
 
-function verifyAdminPassword(req, password) {
+async function verifyAdminPassword(req, password) {
   if (typeof password !== 'string' || password.length < 12 || password.length > 1024) return false;
-  if (fs.existsSync(ADMIN_AUTH_FILE)) {
-    const stored = JSON.parse(fs.readFileSync(ADMIN_AUTH_FILE, 'utf8'));
-    const expected = Buffer.from(stored.hash, 'hex');
-    const actual = crypto.scryptSync(password, stored.salt, 64);
+  if (adminAuthRecord) {
+    const expected = Buffer.from(adminAuthRecord.hash, 'hex');
+    const actual = crypto.scryptSync(password, adminAuthRecord.salt, 64);
     return expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
   }
   const configured = process.env.ADMIN_PASSWORD || process.env.ORDER_SETTINGS_PASSWORD;
   if (!configured) {
     if (!localAdminSetupAllowed(req)) return false;
-    storeAdminPassword(password);
+    await storeAdminPassword(password);
     return true;
   }
   const hash = (value) => crypto.createHash('sha256').update(value).digest();
   return crypto.timingSafeEqual(hash(password), hash(configured));
-}
-
-function orderMode() {
-  try {
-    return JSON.parse(fs.readFileSync(ORDER_SETTINGS_FILE, 'utf8')).mode === 'website' ? 'website' : 'heartland';
-  } catch (error) {
-    if (error.code !== 'ENOENT') console.error('Could not read order settings:', error.message);
-    return 'heartland';
-  }
 }
 
 function renderPage(file) {
@@ -339,13 +312,13 @@ function renderPage(file) {
     }
     html = html.replace('<!--include:header-->', () => header).replace('<!--include:footer-->', () => partial('footer'));
   }
-  return orderMode() === 'heartland' ? html.replaceAll('href="/order"', `href="${HEARTLAND_URL}"`) : html;
+  return activeOrderMode === 'heartland' ? html.replaceAll('href="/order"', `href="${HEARTLAND_URL}"`) : html;
 }
 
 app.use((req, res, next) => {
   let pathname;
   try { pathname = decodeURIComponent(req.path); } catch { return res.sendStatus(400); }
-  if (/^\/order(?:\.html)?\/*$/i.test(pathname) && orderMode() === 'heartland') {
+  if (/^\/order(?:\.html)?\/*$/i.test(pathname) && activeOrderMode === 'heartland') {
     return res.redirect(302, HEARTLAND_URL);
   }
   next();
@@ -364,21 +337,21 @@ app.get(/^\/(?:([\w-]+)(?:\.html)?)?$/, (req, res, next) => {
 
 app.get('/api/config', (req, res) => res.json({ api: true, cardEnabled: !!stripe, taxRate: TAX_RATE }));
 
-app.get('/api/site-content', (req, res) => {
+app.get('/api/site-content', async (req, res) => {
   res.set('Cache-Control', 'no-store');
   try {
-    const hasContent = fs.existsSync(SITE_CONTENT_FILE);
-    res.json({ content: readSiteContent(), hasContent });
+    const content = await dataStore.getState('site_content', {});
+    res.json({ content, hasContent: await dataStore.hasState('site_content') });
   } catch (error) {
     console.error('Could not read published site content:', error.message);
     res.status(500).json({ error: 'Could not load published site content.' });
   }
 });
 
-app.post('/api/admin/content', requireAdminSession, (req, res) => {
+app.post('/api/admin/content', requireAdminSession, async (req, res) => {
   try {
     const content = validateSiteContent(req.body);
-    writeSiteContent(content);
+    await dataStore.setState('site_content', content);
     res.json({ ok: true });
   } catch (error) {
     if (error.status) return res.status(error.status).json({ error: error.message });
@@ -416,7 +389,7 @@ app.post('/api/admin/password-reset/request', rateLimit, async (req, res) => {
   const token = crypto.randomBytes(32).toString('base64url');
   try {
     const resetUrl = passwordResetUrl(token);
-    writeAdminReset({
+    await dataStore.setState('admin_reset', {
       tokenHash: crypto.createHash('sha256').update(token).digest('hex'),
       expiresAt: Date.now() + ADMIN_RESET_TTL
     });
@@ -429,7 +402,7 @@ app.post('/api/admin/password-reset/request', rateLimit, async (req, res) => {
     res.json({ ok: true, message: 'Password reset link sent. Check your email.' });
   } catch (error) {
     try {
-      removeAdminReset();
+      await dataStore.deleteState('admin_reset');
     } catch (cleanupError) {
       console.error('Could not clear an unsent admin password reset:', cleanupError.message);
     }
@@ -439,7 +412,7 @@ app.post('/api/admin/password-reset/request', rateLimit, async (req, res) => {
   }
 });
 
-app.post('/api/admin/password-reset/complete', rateLimit, (req, res) => {
+app.post('/api/admin/password-reset/complete', rateLimit, async (req, res) => {
   res.set('Cache-Control', 'no-store');
   const token = req.body?.token;
   const newPassword = req.body?.newPassword;
@@ -450,15 +423,10 @@ app.post('/api/admin/password-reset/complete', rateLimit, (req, res) => {
   if (!ADMIN_EMAIL) return res.status(503).json({ error: 'Admin password recovery email is not configured on the server.' });
 
   try {
-    let reset;
-    try {
-      reset = JSON.parse(fs.readFileSync(ADMIN_RESET_FILE, 'utf8'));
-    } catch (error) {
-      if (error.code === 'ENOENT') return res.status(400).json({ error: 'This reset link is invalid or expired.' });
-      throw error;
-    }
+    const reset = await dataStore.getState('admin_reset');
+    if (!reset) return res.status(400).json({ error: 'This reset link is invalid or expired.' });
     if (typeof reset.tokenHash !== 'string' || !Number.isFinite(reset.expiresAt) || reset.expiresAt <= Date.now()) {
-      removeAdminReset();
+      await dataStore.deleteState('admin_reset');
       return res.status(410).json({ error: 'This reset link has expired. Request a new one.' });
     }
     const expected = Buffer.from(reset.tokenHash, 'hex');
@@ -466,8 +434,8 @@ app.post('/api/admin/password-reset/complete', rateLimit, (req, res) => {
     if (expected.length !== actual.length || !crypto.timingSafeEqual(expected, actual)) {
       return res.status(400).json({ error: 'This reset link is invalid or expired.' });
     }
-    removeAdminReset();
-    storeAdminPassword(newPassword);
+    await dataStore.deleteState('admin_reset');
+    await storeAdminPassword(newPassword);
     adminSessions.clear();
     res.json({ ok: true, email: ADMIN_EMAIL });
   } catch (error) {
@@ -478,35 +446,34 @@ app.post('/api/admin/password-reset/complete', rateLimit, (req, res) => {
 
 app.get('/api/order-settings', (req, res) => {
   const initialized = adminPasswordConfigured();
-  res.set('Cache-Control', 'no-store').json({ mode: orderMode(), configured: initialized || localAdminSetupAllowed(req), initialized });
+  res.set('Cache-Control', 'no-store').json({ mode: activeOrderMode, configured: initialized || localAdminSetupAllowed(req), initialized });
 });
 
-app.post('/api/order-settings', rateLimit, (req, res) => {
+app.post('/api/order-settings', rateLimit, async (req, res) => {
   res.set('Cache-Control', 'no-store');
   if (!['heartland', 'website'].includes(req.body?.mode)) return res.status(400).json({ error: 'Invalid ordering option.' });
   if (!adminPasswordConfigured() && !localAdminSetupAllowed(req)) return res.status(503).json({ error: 'The admin password is not configured on the server.' });
   try {
-    if (!verifyAdminPassword(req, req.body?.password)) return res.status(401).json({ error: 'Incorrect admin password.' });
+    if (!await verifyAdminPassword(req, req.body?.password)) return res.status(401).json({ error: 'Incorrect admin password.' });
   } catch (error) {
     console.error('Could not verify admin password:', error.message);
     return res.status(500).json({ error: 'Could not verify admin password.' });
   }
   try {
-    const temporaryFile = `${ORDER_SETTINGS_FILE}.${crypto.randomBytes(8).toString('hex')}.tmp`;
-    fs.writeFileSync(temporaryFile, JSON.stringify({ mode: req.body.mode }));
-    fs.renameSync(temporaryFile, ORDER_SETTINGS_FILE);
-    res.json({ mode: req.body.mode });
+    await dataStore.setState('order_settings', { mode: req.body.mode });
+    activeOrderMode = req.body.mode;
+    res.json({ mode: activeOrderMode });
   } catch (error) {
     console.error('Could not save order settings:', error.message);
     res.status(500).json({ error: 'Could not save ordering settings.' });
   }
 });
 
-app.post('/api/admin/verify', rateLimit, (req, res) => {
+app.post('/api/admin/verify', rateLimit, async (req, res) => {
   res.set('Cache-Control', 'no-store');
   if (!adminPasswordConfigured() && !localAdminSetupAllowed(req)) return res.status(503).json({ error: 'Set ADMIN_PASSWORD on the server before signing in.' });
   try {
-    if (!verifyAdminPassword(req, req.body?.password)) return res.status(401).json({ error: 'Incorrect admin password.' });
+    if (!await verifyAdminPassword(req, req.body?.password)) return res.status(401).json({ error: 'Incorrect admin password.' });
     createAdminSession(res);
     res.json({ ok: true });
   } catch (error) {
@@ -515,16 +482,16 @@ app.post('/api/admin/verify', rateLimit, (req, res) => {
   }
 });
 
-app.post('/api/admin/password', rateLimit, (req, res) => {
+app.post('/api/admin/password', rateLimit, async (req, res) => {
   res.set('Cache-Control', 'no-store');
   if (!adminPasswordConfigured()) return res.status(503).json({ error: 'The admin password is not configured on the server.' });
   if (typeof req.body?.newPassword !== 'string' || req.body.newPassword.length < 12 || req.body.newPassword.length > 1024) {
     return res.status(400).json({ error: 'Use a password between 12 and 1024 characters.' });
   }
   try {
-    if (!verifyAdminPassword(req, req.body?.currentPassword)) return res.status(401).json({ error: 'Incorrect current admin password.' });
-    storeAdminPassword(req.body.newPassword);
-    removeAdminReset();
+    if (!await verifyAdminPassword(req, req.body?.currentPassword)) return res.status(401).json({ error: 'Incorrect current admin password.' });
+    await storeAdminPassword(req.body.newPassword);
+    await dataStore.deleteState('admin_reset');
     adminSessions.clear();
     createAdminSession(res);
     res.json({ ok: true });
@@ -535,10 +502,10 @@ app.post('/api/admin/password', rateLimit, (req, res) => {
 });
 
 app.post('/api/order', rateLimit, async (req, res) => {
-  if (orderMode() !== 'website') return res.status(403).json({ error: 'Please order through Heartland.' });
+  if (activeOrderMode !== 'website') return res.status(403).json({ error: 'Please order through Heartland.' });
   try {
     const order = buildOrder(req.body);
-    order.number = 'BP-' + String(++counter).padStart(4, '0');
+    order.number = await dataStore.nextOrderNumber();
     order.placedAt = new Date().toISOString();
 
     if (order.payment === 'card') {
@@ -559,6 +526,7 @@ app.post('/api/order', rateLimit, async (req, res) => {
         cancel_url: `${origin}/order`
       });
       pending.set(session.id, order);
+      await dataStore.setPendingOrder(session.id, order);
       return res.json({ url: session.url });
     }
 
@@ -575,12 +543,14 @@ app.get('/api/order-status', async (req, res) => {
     if (!stripe) return res.status(400).json({ error: 'Payments are not set up.' });
     const session = await stripe.checkout.sessions.retrieve(String(req.query.session_id || ''));
     if (session.payment_status !== 'paid') return res.status(402).json({ error: 'Payment not completed.' });
-    const order = pending.get(session.id) || {
+    const order = pending.get(session.id) || await dataStore.getPendingOrder(session.id) || {
       number: session.metadata.order, name: session.metadata.name, phone: session.metadata.phone,
       payment: 'card', asap: true, pickup: new Date().toISOString(), lines: [],
       subtotal: session.amount_subtotal, tax: session.amount_total - session.amount_subtotal, total: session.amount_total
     };
     await sendOrderEmail(order);
+    pending.delete(session.id);
+    await dataStore.deletePendingOrder(session.id);
     res.json({ order: toClient(order) });
   } catch (e) {
     console.error(e.message);
@@ -599,7 +569,14 @@ app.use((error, req, res, next) => {
 
 app.use(express.static(SITE_DIR, { extensions: ['html'] }));
 if (require.main === module) {
-  app.listen(PORT, () => console.log(`Butler's Pizza running at http://localhost:${PORT}`));
+  storageReady
+    .then(() => app.listen(PORT, () => console.log(`Butler's Pizza running at http://localhost:${PORT}`)))
+    .catch(async (error) => {
+      console.error('Could not initialize persistent storage:', error.message);
+      await dataStore.close();
+      process.exitCode = 1;
+    });
 }
 
+app.ready = storageReady;
 module.exports = app;

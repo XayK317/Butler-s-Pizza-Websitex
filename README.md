@@ -32,7 +32,7 @@ In the admin editor, open the ordering settings, select **Heartland** or **Websi
 2. Open the email link and set a new password with at least 12 characters. The link expires after 15 minutes.
 3. Log in with the new password.
 
-Email recovery works only when `ADMIN_EMAIL`, `PUBLIC_SITE_URL`, and SMTP settings are configured on the server. Keep `DATA_DIR` persistent so the password and reset data survive restarts. If recovery is not configured, ask the server operator to configure it.
+Email recovery works only when `ADMIN_EMAIL`, `PUBLIC_SITE_URL`, and SMTP settings are configured on the server. Keep the configured data store persistent: file mode uses `DATA_DIR`, while MySQL mode stores the password hash and reset data in the database. If recovery is not configured, ask the server operator to configure it.
 
 ## Send website forms to the admin email
 
@@ -50,23 +50,63 @@ Set the server's `ADMIN_EMAIL` to the same inbox if it should also receive passw
 
 ## Put the site on GoDaddy
 
-The current **Websites + Marketing Basic** plan cannot run this custom Node.js/Express site. Use a GoDaddy hosting plan that explicitly supports Node.js applications, or a Node.js host. Uploading only the `butlers-pizza` folder to Websites + Marketing will not run the app; `server.js` must run as a web application.
+The custom site is an Express/Node.js app (`server.js`), not a GoDaddy Websites + Marketing template. GoDaddy lists Express as supported by Node.js Hosting. Its **Web Hosting Economy** plan includes Node.js Hosting and one published app, so it is the entry-level GoDaddy option for running this one-site project. See [GoDaddy Web Hosting plans](https://www.godaddy.com/hosting/web-hosting) and [GoDaddy's Node.js Hosting guide](https://www.godaddy.com/help/what-is-nodejs-hosting-42915).
 
-1. In GoDaddy, create a Node.js application, connect or upload this repository, install dependencies, and set its start command to `npm start`. The app uses the host-provided `PORT`.
-2. Configure these values in the host's private environment settings:
+### Price and what to buy
+
+The current Websites + Marketing subscription has been reported as **$16.99/month**. A possible **$14.99/month** Economy monthly price would be $2/month ($24/year) less, but do not assume that is the recurring price: GoDaddy's public Web Hosting page currently also advertises an introductory price for a three-year term, and prices/renewals depend on the billing term and account. Before checkout, select **Economy** and monthly billing, then check the order summary for the amount due today and the renewal price. Only count the $2/month saving if the Economy renewal price really is $14.99/month and the current subscription really renews at $16.99/month. Add-ons, taxes, and any remaining term can change the total.
+
+Buy **Web Hosting Economy**, not Websites + Marketing Premium or Commerce. They are separate subscriptions. Do not cancel the old website plan until the new site has been tested and connected successfully.
+
+### Keep the current domain
+
+You do **not** need to transfer the domain registration or buy a new domain. Keep `butlerpizza.com` in the same GoDaddy account, and connect that existing domain to the new Node.js app after testing. GoDaddy says it can configure DNS automatically when connecting a GoDaddy domain; pointing the domain to the new app does change its DNS destination. The old Websites + Marketing site will stop appearing at that domain once the new app is connected. Keep the domain registration active when canceling Websites + Marketing. If GoDaddy cannot connect it automatically, use the exact DNS records it provides; do not guess or delete unrelated email records.
+
+### Simple transfer steps
+
+1. In GoDaddy, open [Web Hosting](https://www.godaddy.com/hosting/web-hosting), choose **Economy**, choose the monthly term if that is what you want, and verify the full checkout and renewal prices. Purchase it in the account that owns `butlerpizza.com`.
+2. Open [GoDaddy Node.js Hosting](https://www.godaddy.com/nodejs), choose **Connect GitHub**, authorize the repository, and select this website's repository and branch. The project includes `package.json` and `server.js`; GoDaddy supports Express and installs the listed packages. Import it to preview. Do not upload `.env`, passwords, or other secrets in the source files.
+3. Open the app's **Database** area and use the managed MySQL connection details GoDaddy provides. GoDaddy documents the database as included with a published app; if the details are not shown in preview, first publish to the temporary GoDaddy app URL, not your custom domain. Do not connect `butlerpizza.com` yet.
+4. If you have existing custom-site data to keep, upload the JSON/JSONL files from your local ignored `data/` folder to the app's private app-root `data/` folder using GoDaddy's app File Manager. This is the default `DATA_DIR`; if you configure a different `DATA_DIR`, upload the files there instead. The app serves only the `butlers-pizza/` folder publicly, so keep `data/` outside that folder. Do not commit the data files to GitHub or put them in the website folder. If GoDaddy does not provide a private way to upload them, pause and arrange a secure import before continuing.
+5. In GoDaddy, open **Node.js Hosting** > **My Apps** > your app > **Settings** > **Secrets**. Add these database variables with the matching values from the app's **Database** area. GoDaddy encrypts app secrets; never add them to GitHub, `.env.example`, or website files:
+   - `PERSISTENCE_DRIVER=mysql`
+   - `MYSQL_HOST` — the database host
+   - `MYSQL_PORT` — the database port (usually `3306`; use GoDaddy's value)
+   - `MYSQL_USER` — the database username
+   - `MYSQL_PASSWORD` — the database password
+   - `MYSQL_DATABASE` — the database name
+   - `MYSQL_SSL=true` and `MYSQL_SSL_CA` only if GoDaddy supplies/requires TLS settings
+   - If GoDaddy gives one MySQL connection URL instead of separate fields, add it as the encrypted `MYSQL_URL` secret instead of the host/user/password/database fields.
+6. In the same **Secrets** screen, add the app's other required values:
    - `NODE_ENV=production`
    - `ADMIN_PASSWORD` — a strong password with at least 12 characters
-   - `ADMIN_EMAIL` — the recovery inbox; use this same email for the browser's admin account
-   - `PUBLIC_SITE_URL` — the current app URL (use GoDaddy's preview URL for testing, then `https://butlerpizza.com` after connecting the domain)
-   - `DATA_DIR` — private, persistent storage outside the public website folder
-   - `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS` — required for emailed password resets; `SMTP_FROM` is optional
-   - `ORDER_EMAIL` and `TAX_RATE` for website orders
+   - `ADMIN_EMAIL` — recovery inbox; use the same email for the browser's admin account
+   - `PUBLIC_SITE_URL` — use the temporary GoDaddy app URL while testing
+   - `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`; `SMTP_FROM` is optional and SMTP is needed for emailed password resets
+   - `ORDER_EMAIL` and `TAX_RATE` if website orders will be used
    - `STRIPE_SECRET_KEY` only if enabling online card payments
-3. Confirm that the hosting plan keeps `DATA_DIR` persistent and private, and run only one app instance. The site stores published edits, admin password data, order settings, and order records there.
-4. Test the temporary GoDaddy URL: log in, publish a small test edit, open the public page, check the ordering option, submit both forms, and test password recovery.
-5. After testing, connect `butlerpizza.com` to the Node.js app in GoDaddy and follow its DNS instructions. Keep the existing site until the new one works.
+7. Restart/redeploy the app. In MySQL mode, the code creates its tables and imports saved site edits, POS setting, admin password hash, reset data, and orders from `data/` if those legacy files are present. It will not overwrite records already in MySQL. If MySQL settings are missing or the database cannot be reached, the app fails to start rather than silently falling back to files.
+   - If you import `admin-auth.json`, its existing password hash remains authoritative. Log in using that existing admin password, or use the emailed reset flow after SMTP is configured.
+8. Test the temporary GoDaddy URL: log in, publish and reload a test edit, switch POS settings if desired, test password recovery and both forms, then restart/redeploy and log in again to confirm saved data remains. Website ordering is optional; card payments additionally need Stripe configured.
+9. After tests pass, update `PUBLIC_SITE_URL` to `https://butlerpizza.com` in **Settings** > **Secrets**, save, and restart/redeploy. In **Settings**, choose the domain option, select the existing `butlerpizza.com`, and confirm. GoDaddy says DNS can be configured automatically for a domain in the same account. Test the live domain and SSL.
+10. Keep Websites + Marketing and the domain registration active while testing the new live site. After confirming the site, admin, forms, and data work, cancel only the old Websites + Marketing subscription if you no longer need it. Keep the domain registration and any email subscriptions active.
 
-If the GoDaddy plan does not provide a persistent private folder for `DATA_DIR`, do not publish from that setup; site edits and admin data may be lost after a restart or deployment. The live GoDaddy site is not changed by editing this repository.
+GoDaddy documents a managed database for published apps and encrypted app secrets. This code stores admin passwords as salted hashes and reset tokens as hashes; it never stores the MySQL password in the database or source code. Database records and GoDaddy Secrets are separate: the app connects using the credentials in Secrets. GoDaddy's backup and retention details depend on its current plan; confirm automated backup/restore coverage and configure a regular backup before relying on the database as the only copy. Keep backups encrypted and access-restricted. Do not put database credentials, admin data, or backups in `public/assets`.
+
+### Back up and protect the MySQL data
+
+The app does **not** create or schedule backups. GoDaddy's encrypted **Secrets** protect connection credentials; they do not encrypt a SQL export or prove that the managed Node.js database is included in cPanel backups. Confirm GoDaddy's backup coverage, restore steps, and retention period for this specific Node.js app database.
+
+For a manual backup:
+
+1. Sign in to GoDaddy and open **Node.js Hosting** > **My Apps** > your app > **Database**.
+2. Use the database **Export** option to download an SQL backup. If the panel has no export option, ask GoDaddy Support how to export and restore this managed database before putting important data there.
+3. Before each deployment that changes database behavior, and at least weekly while taking website orders, make a fresh export. Confirm the downloaded file is not empty and has the expected date.
+4. Encrypt the export before storing it: on Windows, use a BitLocker-protected drive or create an AES-256 encrypted archive with 7-Zip. Use a unique strong archive password and keep it in a password manager, separate from the backup.
+5. Store the encrypted copy somewhere private and separate from the website/GitHub. Keep at least the four most recent weekly copies; delete older copies only after confirming a newer backup can be opened and restored. Keep any longer-term order records only as long as the business needs them.
+6. Do not leave an unencrypted `.sql` export in a shared folder, website directory, Git repository, or email attachment. Periodically ask GoDaddy to confirm that you can restore a backup, not only download one.
+
+These are manual steps; this project does not currently have an automatic backup schedule or an independent backup destination.
 
 ## Stylesheets
 
