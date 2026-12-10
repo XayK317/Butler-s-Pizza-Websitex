@@ -7,11 +7,13 @@
     const authPanel = document.querySelector("#auth-panel");
     const setupForm = document.querySelector("#setup-form");
     const loginForm = document.querySelector("#login-form");
+    const resetRequestButton = document.querySelector("#reset-request-button");
+    const resetRequestForm = document.querySelector("#reset-request-form");
     const resetForm = document.querySelector("#reset-form");
     const editorShell = document.querySelector("#editor-shell");
     const loginMessage = document.querySelector("#login-message");
     const adminPrompt = document.querySelector("#admin-prompt");
-    const resetMessage = document.querySelector("#reset-message");
+    const resetRequestMessage = document.querySelector("#reset-request-message");
     const accountManager = document.querySelector("#account-manager");
     const accountEmailDisplay = document.querySelector("#account-email-display");
     const accountChangeStart = document.querySelector("#account-change-start");
@@ -19,6 +21,15 @@
     const accountConfirmationButton = document.querySelector("#account-confirmation-button");
     const accountChangeMessage = document.querySelector("#account-change-message");
     const accountChangeForm = document.querySelector("#account-change-form");
+    const publishEditsButton = document.querySelector("#publish-edits-button");
+    const publishConfirmation = document.querySelector("#publish-confirmation");
+    const cancelPublishButton = document.querySelector("#cancel-publish");
+    const confirmPublishButton = document.querySelector("#confirm-publish");
+    const publishComplete = document.querySelector("#publish-complete");
+    const continueEditingButton = document.querySelector("#continue-editing");
+    const logoutAfterPublishButton = document.querySelector("#logout-after-publish");
+    const returnToWebsiteButton = document.querySelector("#return-to-website");
+    const logoutButton = document.querySelector("#logout-button");
     const orderModeForm = document.querySelector("#order-mode-form");
     const orderModeSelect = document.querySelector("#order-mode-select");
     const orderModePassword = document.querySelector("#order-mode-password");
@@ -49,6 +60,12 @@
     let activeSelection = null;
     let currentOrderMode = "heartland";
     let adminInitialized = false;
+    let pendingContent = null;
+    let pendingChangeVersion = 0;
+    let hasPendingChanges = false;
+    let isPublishing = false;
+    let passwordResetToken = null;
+    let returnToSetupAfterResetRequest = false;
 
     const showMessage = (element, message) => {
         element.textContent = message;
@@ -123,15 +140,27 @@
     const showLogin = () => {
         authPanel.hidden = false;
         setupForm.hidden = true;
+        resetRequestButton.hidden = false;
+        resetRequestForm.hidden = true;
         resetForm.hidden = true;
         loginForm.hidden = false;
         editorShell.hidden = true;
     };
 
-    const showEditor = () => {
+    const showEditor = async () => {
         authPanel.hidden = true;
         editorShell.hidden = false;
         renderAccountSettings();
+        try {
+            await contentApi.ready;
+            if (await contentApi.migrateLegacyOverrides()) {
+                stageContent(contentApi.readOverrides());
+                showMessage(selectionMessage, "Found browser-only edits. Review them, then choose Save & Publish.");
+            }
+        } catch (error) {
+            console.error("Could not load or migrate published site content.", error);
+            showMessage(selectionMessage, error.message || "Could not load published site content.");
+        }
         refreshOrderMode();
         loadSelectedPage();
     };
@@ -265,8 +294,12 @@
         if (!token) {
             return false;
         }
+        passwordResetToken = token;
+        history.replaceState(null, "", location.pathname);
         showLogin();
-        showMessage(resetMessage, "Password reset requires access to the server. Contact the site administrator.");
+        resetRequestButton.hidden = true;
+        loginForm.hidden = true;
+        resetForm.hidden = false;
         return true;
     };
 
@@ -278,6 +311,16 @@
         });
         const result = await response.json();
         if (!response.ok) throw new Error(result.error || "Could not verify the admin password.");
+    };
+
+    const hasServerSession = async () => {
+        try {
+            const response = await fetch("/api/admin/session", { cache: "no-store" });
+            return response.ok;
+        } catch (error) {
+            console.error("Could not check the server admin session.", error);
+            return false;
+        }
     };
 
     const currentPageContent = (content, key) => {
@@ -319,16 +362,80 @@
 
     const addLabels = { menu: "+ Add item", coupon: "+ Add deal", discount: "+ Add discount" };
 
-    const saveGroupRecords = (group, pageKey) => {
+    const stageContent = (content) => {
+        try {
+            contentApi.replaceOverrides(content);
+            pendingContent = contentApi.readOverrides();
+            pendingChangeVersion += 1;
+            hasPendingChanges = true;
+            publishEditsButton.disabled = isPublishing;
+            preview.contentWindow?.ButlersAdminContent?.replaceOverrides(pendingContent);
+            selectionMessage.textContent = "Edit staged. Choose Save & Publish when you are ready.";
+            return true;
+        } catch (error) {
+            console.error("Could not stage site content.", error);
+            showMessage(selectionMessage, error.message || "Could not prepare this change.");
+            return false;
+        }
+    };
+
+    const publishPendingChanges = async () => {
+        if (!hasPendingChanges || !pendingContent || isPublishing) return;
+        const contentToPublish = pendingContent;
+        const version = pendingChangeVersion;
+        isPublishing = true;
+        publishEditsButton.disabled = true;
+        confirmPublishButton.disabled = true;
+        selectionMessage.textContent = "Publishing edits…";
+        try {
+            await contentApi.saveOverrides(contentToPublish);
+            preview.contentWindow?.ButlersAdminContent?.replaceOverrides(contentToPublish);
+            publishConfirmation.close();
+            if (version === pendingChangeVersion) {
+                pendingContent = null;
+                hasPendingChanges = false;
+                publishEditsButton.disabled = true;
+                selectionMessage.textContent = "Your edits are live on the website.";
+                publishComplete.showModal();
+            } else {
+                publishEditsButton.disabled = false;
+                selectionMessage.textContent = "Newer edits are still staged. Save & Publish again when ready.";
+            }
+        } catch (error) {
+            console.error("Could not publish site content.", error);
+            publishConfirmation.close();
+            publishEditsButton.disabled = !hasPendingChanges;
+            showMessage(selectionMessage, error.message || "Could not publish your edits.");
+        } finally {
+            isPublishing = false;
+            confirmPublishButton.disabled = false;
+        }
+    };
+
+    const logoutAdmin = async () => {
+        if (hasPendingChanges && !window.confirm("You have unpublished edits. Log out and discard them?")) return;
+        hasPendingChanges = false;
+        pendingContent = null;
+        publishEditsButton.disabled = true;
+        try {
+            await fetch("/api/admin/logout", { method: "POST" });
+        } catch (error) {
+            console.error("Could not end the server admin session.", error);
+        }
+        sessionStorage.removeItem(sessionKey);
+        sessionStorage.removeItem(accountChangeSessionKey);
+        location.href = "admin.html";
+    };
+
+    const saveGroupRecords = async (group, pageKey) => {
         try {
             const content = contentApi.readOverrides();
             const records = Array.from(group.node.querySelectorAll(group.itemSelector)).map(readListItem);
             contentApi.saveGroupRecords(content, pageKey, group.node.ownerDocument, group, records);
-            localStorage.setItem(contentApi.storageKey, JSON.stringify(content));
-            return true;
+            return stageContent(content);
         } catch (error) {
             console.error("Could not save this section.", error);
-            showMessage(selectionMessage, "Could not save this change. Browser storage may be full or unavailable.");
+            showMessage(selectionMessage, "Could not prepare this change for publishing.");
             return false;
         }
     };
@@ -336,18 +443,17 @@
     const galleryGroupFor = (doc, pageApi, node) => pageApi.getGalleryGroups(doc)
         .find((group) => Array.from(group.node.querySelectorAll(group.itemSelector)).some((item) => item.contains(node)));
 
-    const saveGalleryRecords = (group, pageKey, pageApi) => {
+    const saveGalleryRecords = async (group, pageKey, pageApi) => {
         try {
             const content = contentApi.readOverrides();
             const pageContent = currentPageContent(content, pageKey);
             pageContent.galleries = pageContent.galleries || {};
             pageContent.galleries[group.id] = Array.from(group.node.querySelectorAll(group.itemSelector))
                 .map(pageApi.readGalleryRecord);
-            localStorage.setItem(contentApi.storageKey, JSON.stringify(content));
-            return true;
+            return stageContent(content);
         } catch (error) {
             console.error("Could not save this gallery.", error);
-            showMessage(selectionMessage, "Could not save this change. Browser storage may be full or unavailable.");
+            showMessage(selectionMessage, "Could not prepare this change for publishing.");
             return false;
         }
     };
@@ -385,7 +491,7 @@
         });
     };
 
-    const addGalleryPhoto = (doc, pageApi, pageKey, button) => {
+    const addGalleryPhoto = async (doc, pageApi, pageKey, button) => {
         const group = pageApi.getGalleryGroups(doc).find(({ node }) => node.contains(button));
         if (!group) {
             return;
@@ -402,14 +508,14 @@
         if (group.kind === "carousel") {
             pageApi.syncCarouselIndicators(group.node, items.length);
         }
-        if (saveGalleryRecords(group, pageKey, pageApi)) {
+        if (await saveGalleryRecords(group, pageKey, pageApi)) {
             refreshItemControls(doc, pageApi);
             selectImage({ node: pageApi.galleryImage(newItem) }, pageKey, group, pageApi);
-            selectionMessage.textContent = "Photo added and saved. Replace it with your own photo in the left panel.";
+            selectionMessage.textContent = "Photo staged. Replace it with your own photo in the left panel.";
         }
     };
 
-    const deleteGalleryPhoto = (doc, pageApi, pageKey, button) => {
+    const deleteGalleryPhoto = async (doc, pageApi, pageKey, button) => {
         const group = pageApi.getGalleryGroups(doc).find(({ node }) => node.contains(button));
         if (!group) {
             return;
@@ -430,9 +536,9 @@
         if (group.kind === "carousel") {
             pageApi.syncCarouselIndicators(group.node, Math.max(0, index - 1));
         }
-        if (saveGalleryRecords(group, pageKey, pageApi)) {
+        if (await saveGalleryRecords(group, pageKey, pageApi)) {
             refreshItemControls(doc, pageApi);
-            selectionMessage.textContent = "Photo deleted and saved.";
+            selectionMessage.textContent = "Photo deletion staged.";
         }
     };
 
@@ -501,7 +607,7 @@
         selectionTitle.textContent = "Edit the page";
     };
 
-    const addGroupItem = (doc, pageApi, pageKey, addButton) => {
+    const addGroupItem = async (doc, pageApi, pageKey, addButton) => {
         const group = pageApi.getManagedGroups(doc).find(({ node }) => node === addButton.parentElement
             || node.nextElementSibling === addButton);
         if (!group) {
@@ -514,15 +620,15 @@
             const links = group.node.querySelector(":scope > .menu-page-links");
             group.node.insertBefore(newItem, links || addButton);
         }
-        if (saveGroupRecords(group, pageKey)) {
+        if (await saveGroupRecords(group, pageKey)) {
             refreshItemControls(doc, pageApi);
             selectMenuItem(newItem, group, pageKey, pageApi);
             newItem.scrollIntoView({ block: "center", behavior: "smooth" });
-            selectionMessage.textContent = "Added and saved. Edit its details in the left panel.";
+            selectionMessage.textContent = "Item staged. Edit its details in the left panel.";
         }
     };
 
-    const deleteGroupItem = (doc, pageApi, pageKey, deleteButton) => {
+    const deleteGroupItem = async (doc, pageApi, pageKey, deleteButton) => {
         const item = deleteButton.parentElement;
         const group = pageApi.getManagedGroups(doc).find(({ node }) => node.contains(item));
         if (!group) {
@@ -532,43 +638,41 @@
             clearItemSelection();
         }
         item.remove();
-        if (saveGroupRecords(group, pageKey)) {
+        if (await saveGroupRecords(group, pageKey)) {
             refreshItemControls(doc, pageApi);
-            selectionMessage.textContent = "Item deleted and saved.";
+            selectionMessage.textContent = "Item deletion staged.";
         }
     };
 
-    const savePosterRows = (group, pageKey, pageApi) => {
+    const savePosterRows = async (group, pageKey, pageApi) => {
         try {
             const content = contentApi.readOverrides();
             const pageContent = currentPageContent(content, pageKey);
             pageContent.posterRows = pageContent.posterRows || {};
             pageContent.posterRows[group.id] = Array.from(group.node.querySelectorAll(group.itemSelector))
                 .map(pageApi.readPosterRow);
-            localStorage.setItem(contentApi.storageKey, JSON.stringify(content));
-            selectionMessage.textContent = "Saved in this browser.";
-            return true;
+            return stageContent(content);
         } catch (error) {
             console.error("Could not save this section.", error);
-            showMessage(selectionMessage, "Could not save this change. Browser storage may be full or unavailable.");
+            showMessage(selectionMessage, "Could not prepare this change for publishing.");
             return false;
         }
     };
 
-    const addPosterRow = (doc, pageApi, pageKey, button) => {
+    const addPosterRow = async (doc, pageApi, pageKey, button) => {
         const group = pageApi.getPosterGroups(doc).find(({ node }) => node === button.parentElement.parentElement);
         if (!group) {
             return;
         }
         const newItem = pageApi.createPosterRow(doc, group);
         group.node.insertBefore(newItem, button.parentElement);
-        if (savePosterRows(group, pageKey, pageApi)) {
+        if (await savePosterRows(group, pageKey, pageApi)) {
             refreshItemControls(doc, pageApi);
-            selectionMessage.textContent = "Row added and saved. Click its text to edit it.";
+            selectionMessage.textContent = "Row staged. Click its text to edit it.";
         }
     };
 
-    const deletePosterRow = (doc, pageApi, pageKey, button) => {
+    const deletePosterRow = async (doc, pageApi, pageKey, button) => {
         const item = button.parentElement;
         const group = pageApi.getPosterGroups(doc).find(({ node }) => node === item.parentElement);
         if (!group || group.node.querySelectorAll(group.itemSelector).length <= 1) {
@@ -578,9 +682,9 @@
             clearItemSelection();
         }
         item.remove();
-        if (savePosterRows(group, pageKey, pageApi)) {
+        if (await savePosterRows(group, pageKey, pageApi)) {
             refreshItemControls(doc, pageApi);
-            selectionMessage.textContent = "Row deleted and saved.";
+            selectionMessage.textContent = "Row deletion staged.";
         }
     };
 
@@ -589,8 +693,8 @@
             button.disabled = !enabled;
         });
         photoDownloadStatus.textContent = enabled
-            ? "Your saved edits are ready. Download the updated photos."
-            : "Save an edit to enable the downloads.";
+            ? "Your staged poster edits are ready. Download the updated photos."
+            : "Stage a poster edit to enable the downloads.";
     };
 
     const posterToBlob = (poster) => new Promise((resolve, reject) => {
@@ -701,7 +805,7 @@
             setDownloadsEnabled(Boolean(saved && (Object.keys(saved.fields || {}).length || Object.keys(saved.posterRows || {}).length)));
         }
         selectionTitle.textContent = "Edit the page";
-        selectionHint.textContent = "Click a heading or paragraph in the preview to edit it in place. Select an image to replace it, or click a menu item to edit its details. Use + to add an item to a section and × to delete one.";
+        selectionHint.textContent = "Edit the preview in place. Changes stay staged here until you choose Save & Publish and confirm.";
         selectionMessage.textContent = "";
         imageTools.hidden = true;
         linkTools.hidden = true;
@@ -710,7 +814,18 @@
         attachPreviewEditor(doc, pageApi, pageKey);
     };
 
-    const saveField = (pageKey, fieldId, updates) => {
+    const renderEditorPreview = () => {
+        const doc = preview.contentDocument;
+        const pageApi = doc && preview.contentWindow.ButlersAdminContent;
+        if (!doc || !pageApi) return;
+        if (hasPendingChanges && pendingContent) {
+            pageApi.replaceOverrides(pendingContent);
+            pageApi.applyOverrides(doc);
+        }
+        renderEditor();
+    };
+
+    const saveField = async (pageKey, fieldId, updates) => {
         let content;
         try {
             content = contentApi.readOverrides();
@@ -719,11 +834,10 @@
                 ...pageContent.fields[fieldId],
                 ...updates
             };
-            localStorage.setItem(contentApi.storageKey, JSON.stringify(content));
-            selectionMessage.textContent = "Saved in this browser.";
+            stageContent(content);
         } catch (error) {
             console.error("Could not save edited page content.", error);
-            selectionMessage.textContent = "Could not save this edit. Browser storage may be full or unavailable.";
+            selectionMessage.textContent = "Could not prepare this edit for publishing.";
         }
     };
 
@@ -834,8 +948,8 @@
         activeSelection.node.setAttribute("src", safeSource);
         activeSelection.node.setAttribute("alt", alt);
         if (activeSelection.group) {
-            if (saveGalleryRecords(activeSelection.group, activeSelection.pageKey, activeSelection.pageApi)) {
-                selectionMessage.textContent = "Saved in this browser.";
+            if (await saveGalleryRecords(activeSelection.group, activeSelection.pageKey, activeSelection.pageApi)) {
+                selectionMessage.textContent = "Edit staged. Choose Save & Publish when you are ready.";
             }
             return;
         }
@@ -1008,7 +1122,7 @@
                 textNode.setAttribute("contenteditable", "true");
                 textNode.setAttribute("data-admin-editing", "true");
                 selectionTitle.textContent = "Edit text in the preview";
-                selectionHint.textContent = "Type directly into the selected text. Click elsewhere when you are done; the edit saves automatically.";
+                selectionHint.textContent = "Type directly into the selected text. Click elsewhere to stage the edit; it will not be public until you confirm Save & Publish.";
                 selectionMessage.textContent = "";
                 imageTools.hidden = true;
                 linkTools.hidden = true;
@@ -1046,7 +1160,7 @@
             }
         });
 
-        doc.addEventListener("focusout", (event) => {
+        doc.addEventListener("focusout", async (event) => {
             const target = event.target;
             if (target?.nodeType === 1 && target.dataset.adminEditing === "true") {
                 const field = pageApi.getEditableFields(doc).find((candidate) => candidate.node === target);
@@ -1056,9 +1170,9 @@
                         pageApi.setPlainText(target, value);
                     }
                     if (field.posterGroup) {
-                        savePosterRows(field.posterGroup, pageKey, pageApi);
+                        await savePosterRows(field.posterGroup, pageKey, pageApi);
                     } else {
-                        saveField(pageKey, field.id, { text: value });
+                        await saveField(pageKey, field.id, { text: value });
                     }
                     target.removeAttribute("contenteditable");
                     target.removeAttribute("data-admin-editing");
@@ -1105,6 +1219,7 @@
         preview.src = `${pageName}?admin-preview=${Date.now()}`;
         // The map embed can delay the iframe load event indefinitely, so attach once the DOM is ready.
         const token = ++loadSelectedPage.token;
+        let waitingForContent = false;
         const waitForDom = () => {
             if (token !== loadSelectedPage.token) {
                 return;
@@ -1113,10 +1228,18 @@
             const pageApi = doc && preview.contentWindow.ButlersAdminContent;
             const ready = doc && doc.readyState !== "loading" && pageApi && pageApi.pageKey(doc) === pageName
                 && doc.querySelector("main");
-            if (ready) {
-                renderEditor();
+            if (ready && !waitingForContent) {
+                waitingForContent = true;
+                pageApi.ready.then(() => {
+                    if (token === loadSelectedPage.token) renderEditorPreview();
+                }).catch((error) => {
+                    console.error("Could not load content for the editor preview.", error);
+                    if (token === loadSelectedPage.token) {
+                        showMessage(selectionMessage, "Could not load published content for the preview.");
+                    }
+                });
             } else {
-                setTimeout(waitForDom, 100);
+                if (!ready) setTimeout(waitForDom, 100);
             }
         };
         setTimeout(waitForDom, 100);
@@ -1129,20 +1252,28 @@
             button.addEventListener("click", () => downloadPosters(button.dataset.downloadPoster));
         });
         new MutationObserver(() => {
-            if (!photoDownloads.hidden && /saved/i.test(selectionMessage.textContent)) {
+            if (!photoDownloads.hidden && /saved|staged/i.test(selectionMessage.textContent)) {
                 setDownloadsEnabled(true);
             }
         }).observe(selectionMessage, { childList: true, characterData: true, subtree: true });
         preview.addEventListener("load", () => {
-            if (!preview.contentDocument?.adminEditorAttached) {
-                renderEditor();
+            const doc = preview.contentDocument;
+            const pageApi = preview.contentWindow.ButlersAdminContent;
+            if (doc && pageApi && !doc.adminEditorAttached) {
+                pageApi.ready.then(() => {
+                    if (preview.contentDocument === doc && !doc.adminEditorAttached) renderEditorPreview();
+                }).catch((error) => {
+                    console.error("Could not load content for the editor preview.", error);
+                    doc.adminContentFailed = true;
+                    showMessage(selectionMessage, "Could not load published content for the preview.");
+                });
             }
         });
         // Navigating through the preview's own links can leave the load event pending (map embed), so poll for new pages.
         setInterval(() => {
             try {
                 const doc = preview.contentDocument;
-                if (!doc || doc.adminEditorAttached || doc.readyState === "loading" || !doc.querySelector("main")
+                if (!doc || doc.adminEditorAttached || doc.adminContentFailed || doc.readyState === "loading" || !doc.querySelector("main")
                     || !preview.contentWindow.ButlersAdminContent || doc.location.href === "about:blank") {
                     return;
                 }
@@ -1152,7 +1283,14 @@
                     pageSelect.value = name;
                     document.querySelector("#open-page-link").href = name;
                 }
-                renderEditor();
+                const pageApi = preview.contentWindow.ButlersAdminContent;
+                pageApi.ready.then(() => {
+                    if (preview.contentDocument === doc && !doc.adminEditorAttached) renderEditorPreview();
+                }).catch((error) => {
+                    console.error("Could not load content for the editor preview.", error);
+                    doc.adminContentFailed = true;
+                    showMessage(selectionMessage, "Could not load published content for the preview.");
+                });
             } catch (error) {
                 // Preview is mid-navigation.
             }
@@ -1173,7 +1311,7 @@
         document.querySelector("#save-image").addEventListener("click", () => {
             persistImage(imageUrl.value, imageAlt.value);
         });
-        const applySelectedCrop = (reset = false) => {
+        const applySelectedCrop = async (reset = false) => {
             if (activeSelection?.type !== "image" || cropTools.hidden) {
                 return;
             }
@@ -1192,13 +1330,13 @@
                 });
                 return;
             }
-            if (saveGalleryRecords(activeSelection.group, activeSelection.pageKey, activeSelection.pageApi)) {
-                selectionMessage.textContent = "Crop saved in this browser.";
+            if (await saveGalleryRecords(activeSelection.group, activeSelection.pageKey, activeSelection.pageApi)) {
+                selectionMessage.textContent = "Crop staged. Choose Save & Publish when you are ready.";
             }
         };
         [cropX, cropY, cropZoom].forEach((input) => input.addEventListener("input", () => applySelectedCrop()));
         document.querySelector("#crop-reset").addEventListener("click", () => applySelectedCrop(true));
-        linkTools.addEventListener("submit", (event) => {
+        linkTools.addEventListener("submit", async (event) => {
             event.preventDefault();
             if (!activeSelection || activeSelection.type !== "link") {
                 return;
@@ -1211,9 +1349,9 @@
             const text = document.querySelector("#link-text").value;
             activeSelection.node.textContent = text;
             activeSelection.node.setAttribute("href", href);
-            saveField(activeSelection.pageKey, activeSelection.field.id, { text, href });
+            await saveField(activeSelection.pageKey, activeSelection.field.id, { text, href });
         });
-        document.querySelector("#save-item").addEventListener("click", () => {
+        document.querySelector("#save-item").addEventListener("click", async () => {
             if (!activeSelection || activeSelection.type !== "item") {
                 return;
             }
@@ -1232,21 +1370,26 @@
                 showMessage(selectionMessage, "Enter a title for this item.");
                 return;
             }
-            const content = contentApi.readOverrides();
-            contentApi.saveGroupRecords(content, activeSelection.pageKey, activeSelection.node.ownerDocument, activeSelection.group, records);
             try {
-                localStorage.setItem(contentApi.storageKey, JSON.stringify(content));
+                const content = contentApi.readOverrides();
+                contentApi.saveGroupRecords(content, activeSelection.pageKey, activeSelection.node.ownerDocument, activeSelection.group, records);
+                if (!stageContent(content)) return;
                 activeSelection.pageApi.setMenuItem(activeSelection.node, records[itemIndex]);
-                selectionMessage.textContent = "Item saved in this browser.";
+                selectionMessage.textContent = "Item staged. Choose Save & Publish when you are ready.";
                 renderEditor();
             } catch (error) {
                 console.error("Could not save this menu item.", error);
-                showMessage(selectionMessage, "Could not save the item. Browser storage may be full or unavailable.");
+                showMessage(selectionMessage, "Could not prepare this item for publishing.");
             }
         });
     };
 
     const initialize = async () => {
+        const showingReset = await setResetView();
+        if (showingReset) {
+            return;
+        }
+
         let account;
         try {
             account = readAccount();
@@ -1257,18 +1400,14 @@
             return;
         }
 
-        const showingReset = await setResetView();
-        if (showingReset) {
-            return;
-        }
-
         const accountChangeConfirmation = await consumeAccountChangeConfirmation(account);
         if (accountChangeConfirmation.handled && !accountChangeConfirmation.valid) {
-            if (sessionStorage.getItem(sessionKey) === "active") {
+            if (sessionStorage.getItem(sessionKey) === "active" && await hasServerSession()) {
                 accountChangeFlow.dataset.open = "true";
-                showEditor();
+                await showEditor();
                 showMessage(accountChangeMessage, accountChangeConfirmation.message);
             } else {
+                sessionStorage.removeItem(sessionKey);
                 showLogin();
                 showMessage(loginMessage, accountChangeConfirmation.message);
             }
@@ -1281,7 +1420,12 @@
             return;
         }
         if (sessionStorage.getItem(sessionKey) === "active") {
-            showEditor();
+            if (await hasServerSession()) {
+                await showEditor();
+            } else {
+                sessionStorage.removeItem(sessionKey);
+                showLogin();
+            }
             return;
         }
         showLogin();
@@ -1345,20 +1489,90 @@
                 localStorage.setItem(accountKey, JSON.stringify(account));
             }
             sessionStorage.setItem(sessionKey, "active");
-            showEditor();
+            await showEditor();
         } catch (error) {
             console.error("Could not verify the local demo login.", error);
             showMessage(loginMessage, error.message || "Login could not be verified.");
         }
     });
 
-    document.querySelector("#reset-request-button").addEventListener("click", async () => {
-        showMessage(resetMessage, "Password reset requires access to the server. Contact the site administrator.");
+    resetRequestButton.addEventListener("click", () => {
+        returnToSetupAfterResetRequest = !setupForm.hidden;
+        setupForm.hidden = true;
+        loginForm.hidden = true;
+        resetRequestButton.hidden = true;
+        resetRequestForm.hidden = false;
+        resetRequestForm.elements.email.value = "";
+        resetRequestMessage.hidden = true;
+        loginMessage.hidden = true;
+        adminPrompt.hidden = true;
+    });
+
+    document.querySelector("#back-to-login-button").addEventListener("click", () => {
+        resetRequestForm.hidden = true;
+        resetRequestButton.hidden = false;
+        setupForm.hidden = !returnToSetupAfterResetRequest;
+        loginForm.hidden = returnToSetupAfterResetRequest;
+    });
+
+    resetRequestForm.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const submitButton = resetRequestForm.querySelector('button[type="submit"]');
+        submitButton.disabled = true;
+        try {
+            const response = await fetch("/api/admin/password-reset/request", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ email: resetRequestForm.elements.email.value })
+            });
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.error || "Could not send the reset link.");
+            showMessage(resetRequestMessage, result.message || "Password reset link sent. Check your email.");
+        } catch (error) {
+            showMessage(resetRequestMessage, error.message || "Could not send the reset link.");
+        } finally {
+            submitButton.disabled = false;
+        }
     });
 
     resetForm.addEventListener("submit", async (event) => {
         event.preventDefault();
-        showMessage(document.querySelector("#reset-form-message"), "Password reset requires access to the server.");
+        const message = document.querySelector("#reset-form-message");
+        const password = resetForm.elements.password.value;
+        if (password !== resetForm.elements["confirm-password"].value) {
+            showMessage(message, "The passwords do not match.");
+            return;
+        }
+        if (!passwordResetToken) {
+            showMessage(message, "This reset link is invalid or expired. Request a new one.");
+            return;
+        }
+
+        const submitButton = resetForm.querySelector('button[type="submit"]');
+        submitButton.disabled = true;
+        try {
+            const response = await fetch("/api/admin/password-reset/complete", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ token: passwordResetToken, newPassword: password })
+            });
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.error || "Could not reset the password.");
+            const account = { email: result.email };
+            await setPassword(account, password);
+            localStorage.setItem(accountKey, JSON.stringify(account));
+            sessionStorage.removeItem(sessionKey);
+            passwordResetToken = null;
+            resetForm.reset();
+            resetForm.hidden = true;
+            loginForm.hidden = false;
+            loginForm.elements.email.value = account.email;
+            showMessage(loginMessage, "Password changed. Log in with your new password.");
+        } catch (error) {
+            showMessage(message, error.message || "Could not reset the password.");
+        } finally {
+            submitButton.disabled = false;
+        }
     });
 
     accountChangeStart.addEventListener("click", () => {
@@ -1455,10 +1669,25 @@
         }
     });
 
-    document.querySelector("#logout-button").addEventListener("click", () => {
-        sessionStorage.removeItem(sessionKey);
-        sessionStorage.removeItem(accountChangeSessionKey);
-        location.href = "admin.html";
+    publishEditsButton.addEventListener("click", () => {
+        if (hasPendingChanges && !isPublishing) publishConfirmation.showModal();
+    });
+    cancelPublishButton.addEventListener("click", () => publishConfirmation.close());
+    confirmPublishButton.addEventListener("click", publishPendingChanges);
+    continueEditingButton.addEventListener("click", () => publishComplete.close());
+    logoutAfterPublishButton.addEventListener("click", async () => {
+        publishComplete.close();
+        await logoutAdmin();
+    });
+    returnToWebsiteButton.addEventListener("click", () => {
+        publishComplete.close();
+        location.href = "/";
+    });
+    logoutButton.addEventListener("click", logoutAdmin);
+    window.addEventListener("beforeunload", (event) => {
+        if (!hasPendingChanges) return;
+        event.preventDefault();
+        event.returnValue = "";
     });
 
     initEditor();

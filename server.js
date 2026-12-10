@@ -13,10 +13,18 @@ const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const ORDERS_FILE = path.join(DATA_DIR, 'orders.jsonl');
 const ORDER_SETTINGS_FILE = path.join(DATA_DIR, 'order-settings.json');
 const ADMIN_AUTH_FILE = path.join(DATA_DIR, 'admin-auth.json');
+const SITE_CONTENT_FILE = path.join(DATA_DIR, 'site-content.json');
+const ADMIN_RESET_FILE = path.join(DATA_DIR, 'admin-reset.json');
 const HEARTLAND_URL = 'https://butlerspizza.hrpos.heartland.us/menu';
 const PORT = process.env.PORT || 8080;
 const TAX_RATE = parseFloat(process.env.TAX_RATE || '0.07');
 const ORDER_EMAIL = process.env.ORDER_EMAIL || '3dbutlerpizza@att.net';
+const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
+const ADMIN_SESSION_COOKIE = 'butlers_admin_session';
+const ADMIN_SESSION_TTL = 8 * 60 * 60 * 1000;
+const ADMIN_RESET_TTL = 15 * 60 * 1000;
+const MAX_SITE_CONTENT_BYTES = 2 * 1024 * 1024;
+const adminSessions = new Map();
 const stripe = process.env.STRIPE_SECRET_KEY ? require('stripe')(process.env.STRIPE_SECRET_KEY) : null;
 const mailer = process.env.SMTP_HOST
   ? nodemailer.createTransport({
@@ -135,6 +143,7 @@ function rateLimit(req, res, next) {
 
 const app = express();
 app.set('trust proxy', 1);
+app.use('/api/admin/content', express.json({ limit: '2mb' }));
 app.use(express.json({ limit: '50kb' }));
 
 const PARTIALS_DIR = path.join(__dirname, 'partials');
@@ -156,6 +165,140 @@ function storeAdminPassword(password) {
   const temporaryFile = `${ADMIN_AUTH_FILE}.${crypto.randomBytes(8).toString('hex')}.tmp`;
   fs.writeFileSync(temporaryFile, JSON.stringify({ salt, hash }), { mode: 0o600 });
   fs.renameSync(temporaryFile, ADMIN_AUTH_FILE);
+}
+
+function adminSessionId(req) {
+  const cookie = req.get('cookie') || '';
+  const match = cookie.match(new RegExp(`(?:^|;\\s*)${ADMIN_SESSION_COOKIE}=([A-Za-z0-9_-]+)(?:;|$)`));
+  return match?.[1] || null;
+}
+
+function setAdminSessionCookie(res, sessionId, maxAge) {
+  const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
+  res.set('Set-Cookie', `${ADMIN_SESSION_COOKIE}=${sessionId}; Path=/api; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure}`);
+}
+
+function createAdminSession(res) {
+  const now = Date.now();
+  for (const [id, expiresAt] of adminSessions) {
+    if (expiresAt <= now) adminSessions.delete(id);
+  }
+  const id = crypto.randomBytes(32).toString('base64url');
+  adminSessions.set(id, now + ADMIN_SESSION_TTL);
+  setAdminSessionCookie(res, id, Math.floor(ADMIN_SESSION_TTL / 1000));
+}
+
+function requireAdminSession(req, res, next) {
+  res.set('Cache-Control', 'no-store');
+  const id = adminSessionId(req);
+  const expiresAt = id && adminSessions.get(id);
+  if (!expiresAt || expiresAt <= Date.now()) {
+    if (id) adminSessions.delete(id);
+    return res.status(401).json({ error: 'Please log in to save site content.' });
+  }
+  next();
+}
+
+function sanitizePosterMarkup(markup) {
+  const $ = cheerio.load(markup, null, false);
+  $('script, iframe, object, embed, link, style, base, meta').remove();
+  $('*').each((_, element) => {
+    for (const [name, value] of Object.entries(element.attribs || {})) {
+      const attribute = name.toLowerCase();
+      if (/^on/i.test(name) || ['srcdoc', 'srcset', 'formaction'].includes(attribute)) {
+        $(element).removeAttr(name);
+        continue;
+      }
+      if (!['href', 'src', 'xlink:href'].includes(attribute)) continue;
+      const isImageData = attribute === 'src'
+        && /^data:image\/(?:png|jpeg|webp|gif);base64,[a-z0-9+/=]+$/i.test(value)
+        && value.length <= 1_500_000;
+      if (isImageData) continue;
+      try {
+        const protocol = new URL(value.trim(), 'https://butlerspizza.invalid').protocol;
+        if (!['http:', 'https:'].includes(protocol)) $(element).removeAttr(name);
+      } catch {
+        $(element).removeAttr(name);
+      }
+    }
+  });
+  return $.root().html() || '';
+}
+
+function validateSiteContent(content) {
+  if (!content || typeof content !== 'object' || Array.isArray(content)) {
+    throw Object.assign(new Error('Invalid site content.'), { status: 400 });
+  }
+  const serialized = JSON.stringify(content);
+  if (Buffer.byteLength(serialized, 'utf8') > MAX_SITE_CONTENT_BYTES) {
+    throw Object.assign(new Error('Site content is too large to save.'), { status: 413 });
+  }
+  const safeContent = JSON.parse(serialized);
+  for (const page of Object.values(safeContent)) {
+    if (!page || typeof page !== 'object' || Array.isArray(page) || !page.posterRows) continue;
+    if (typeof page.posterRows !== 'object' || Array.isArray(page.posterRows)) {
+      throw Object.assign(new Error('Invalid poster content.'), { status: 400 });
+    }
+    for (const [group, rows] of Object.entries(page.posterRows)) {
+      if (!Array.isArray(rows) || rows.length > 100 || rows.some((row) => typeof row !== 'string')) {
+        throw Object.assign(new Error(`Invalid poster rows for ${group}.`), { status: 400 });
+      }
+      page.posterRows[group] = rows.map(sanitizePosterMarkup);
+    }
+  }
+  if (Buffer.byteLength(JSON.stringify(safeContent), 'utf8') > MAX_SITE_CONTENT_BYTES) {
+    throw Object.assign(new Error('Site content is too large to save.'), { status: 413 });
+  }
+  return safeContent;
+}
+
+function readSiteContent() {
+  try {
+    return JSON.parse(fs.readFileSync(SITE_CONTENT_FILE, 'utf8'));
+  } catch (error) {
+    if (error.code === 'ENOENT') return {};
+    throw error;
+  }
+}
+
+function writeSiteContent(content) {
+  const temporaryFile = `${SITE_CONTENT_FILE}.${crypto.randomBytes(8).toString('hex')}.tmp`;
+  fs.writeFileSync(temporaryFile, JSON.stringify(content), { mode: 0o600 });
+  fs.renameSync(temporaryFile, SITE_CONTENT_FILE);
+}
+
+function writeAdminReset(reset) {
+  const temporaryFile = `${ADMIN_RESET_FILE}.${crypto.randomBytes(8).toString('hex')}.tmp`;
+  fs.writeFileSync(temporaryFile, JSON.stringify(reset), { mode: 0o600 });
+  fs.renameSync(temporaryFile, ADMIN_RESET_FILE);
+}
+
+function removeAdminReset() {
+  try {
+    fs.unlinkSync(ADMIN_RESET_FILE);
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+}
+
+function passwordResetUrl(token) {
+  const baseUrl = process.env.PUBLIC_SITE_URL?.trim();
+  if (!baseUrl) {
+    throw Object.assign(new Error('Set PUBLIC_SITE_URL before enabling password recovery.'), { status: 503 });
+  }
+  let siteUrl;
+  try {
+    siteUrl = new URL(baseUrl);
+  } catch {
+    throw Object.assign(new Error('PUBLIC_SITE_URL is invalid.'), { status: 503 });
+  }
+  if (!['https:', 'http:'].includes(siteUrl.protocol)
+    || (process.env.NODE_ENV === 'production' && siteUrl.protocol !== 'https:')) {
+    throw Object.assign(new Error('PUBLIC_SITE_URL must use HTTPS in production.'), { status: 503 });
+  }
+  const resetUrl = new URL('/admin.html', siteUrl.origin);
+  resetUrl.searchParams.set('reset', token);
+  return resetUrl.toString();
 }
 
 function verifyAdminPassword(req, password) {
@@ -221,6 +364,118 @@ app.get(/^\/(?:([\w-]+)(?:\.html)?)?$/, (req, res, next) => {
 
 app.get('/api/config', (req, res) => res.json({ api: true, cardEnabled: !!stripe, taxRate: TAX_RATE }));
 
+app.get('/api/site-content', (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  try {
+    const hasContent = fs.existsSync(SITE_CONTENT_FILE);
+    res.json({ content: readSiteContent(), hasContent });
+  } catch (error) {
+    console.error('Could not read published site content:', error.message);
+    res.status(500).json({ error: 'Could not load published site content.' });
+  }
+});
+
+app.post('/api/admin/content', requireAdminSession, (req, res) => {
+  try {
+    const content = validateSiteContent(req.body);
+    writeSiteContent(content);
+    res.json({ ok: true });
+  } catch (error) {
+    if (error.status) return res.status(error.status).json({ error: error.message });
+    console.error('Could not publish site content:', error.message);
+    res.status(500).json({ error: 'Could not publish site content.' });
+  }
+});
+
+app.get('/api/admin/session', (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const id = adminSessionId(req);
+  const expiresAt = id && adminSessions.get(id);
+  if (!expiresAt || expiresAt <= Date.now()) {
+    if (id) adminSessions.delete(id);
+    return res.status(401).json({ authenticated: false });
+  }
+  res.json({ authenticated: true });
+});
+
+app.post('/api/admin/logout', (req, res) => {
+  const id = adminSessionId(req);
+  if (id) adminSessions.delete(id);
+  setAdminSessionCookie(res, '', 0);
+  res.json({ ok: true });
+});
+
+app.post('/api/admin/password-reset/request', rateLimit, async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+  if (!/^\S+@\S+\.\S+$/.test(email)) return res.status(400).json({ error: 'Enter a valid recovery email address.' });
+  if (!ADMIN_EMAIL) return res.status(503).json({ error: 'Admin password recovery email is not configured on the server.' });
+  if (email !== ADMIN_EMAIL) return res.status(404).json({ error: 'That address does not match the configured admin recovery email.' });
+  if (!mailer) return res.status(503).json({ error: 'Email is not configured on the server. Contact the site administrator.' });
+
+  const token = crypto.randomBytes(32).toString('base64url');
+  try {
+    const resetUrl = passwordResetUrl(token);
+    writeAdminReset({
+      tokenHash: crypto.createHash('sha256').update(token).digest('hex'),
+      expiresAt: Date.now() + ADMIN_RESET_TTL
+    });
+    await mailer.sendMail({
+      from: process.env.SMTP_FROM || process.env.SMTP_USER,
+      to: ADMIN_EMAIL,
+      subject: "Butler's Pizza admin password reset",
+      text: `Use this link within 15 minutes to reset the Butler's Pizza admin password:\n\n${resetUrl}\n\nIf you did not request a reset, ignore this email.`
+    });
+    res.json({ ok: true, message: 'Password reset link sent. Check your email.' });
+  } catch (error) {
+    try {
+      removeAdminReset();
+    } catch (cleanupError) {
+      console.error('Could not clear an unsent admin password reset:', cleanupError.message);
+    }
+    if (error.status) return res.status(error.status).json({ error: error.message });
+    console.error('Could not send admin password reset email:', error.message);
+    res.status(502).json({ error: 'Could not send the password reset email. Check the email settings and try again.' });
+  }
+});
+
+app.post('/api/admin/password-reset/complete', rateLimit, (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const token = req.body?.token;
+  const newPassword = req.body?.newPassword;
+  if (typeof token !== 'string' || token.length > 128) return res.status(400).json({ error: 'This reset link is invalid or expired.' });
+  if (typeof newPassword !== 'string' || newPassword.length < 12 || newPassword.length > 1024) {
+    return res.status(400).json({ error: 'Use a password with at least 12 characters.' });
+  }
+  if (!ADMIN_EMAIL) return res.status(503).json({ error: 'Admin password recovery email is not configured on the server.' });
+
+  try {
+    let reset;
+    try {
+      reset = JSON.parse(fs.readFileSync(ADMIN_RESET_FILE, 'utf8'));
+    } catch (error) {
+      if (error.code === 'ENOENT') return res.status(400).json({ error: 'This reset link is invalid or expired.' });
+      throw error;
+    }
+    if (typeof reset.tokenHash !== 'string' || !Number.isFinite(reset.expiresAt) || reset.expiresAt <= Date.now()) {
+      removeAdminReset();
+      return res.status(410).json({ error: 'This reset link has expired. Request a new one.' });
+    }
+    const expected = Buffer.from(reset.tokenHash, 'hex');
+    const actual = Buffer.from(crypto.createHash('sha256').update(token).digest('hex'), 'hex');
+    if (expected.length !== actual.length || !crypto.timingSafeEqual(expected, actual)) {
+      return res.status(400).json({ error: 'This reset link is invalid or expired.' });
+    }
+    removeAdminReset();
+    storeAdminPassword(newPassword);
+    adminSessions.clear();
+    res.json({ ok: true, email: ADMIN_EMAIL });
+  } catch (error) {
+    console.error('Could not reset admin password:', error.message);
+    res.status(500).json({ error: 'Could not reset the admin password.' });
+  }
+});
+
 app.get('/api/order-settings', (req, res) => {
   const initialized = adminPasswordConfigured();
   res.set('Cache-Control', 'no-store').json({ mode: orderMode(), configured: initialized || localAdminSetupAllowed(req), initialized });
@@ -252,6 +507,7 @@ app.post('/api/admin/verify', rateLimit, (req, res) => {
   if (!adminPasswordConfigured() && !localAdminSetupAllowed(req)) return res.status(503).json({ error: 'Set ADMIN_PASSWORD on the server before signing in.' });
   try {
     if (!verifyAdminPassword(req, req.body?.password)) return res.status(401).json({ error: 'Incorrect admin password.' });
+    createAdminSession(res);
     res.json({ ok: true });
   } catch (error) {
     console.error('Could not verify admin password:', error.message);
@@ -268,6 +524,9 @@ app.post('/api/admin/password', rateLimit, (req, res) => {
   try {
     if (!verifyAdminPassword(req, req.body?.currentPassword)) return res.status(401).json({ error: 'Incorrect current admin password.' });
     storeAdminPassword(req.body.newPassword);
+    removeAdminReset();
+    adminSessions.clear();
+    createAdminSession(res);
     res.json({ ok: true });
   } catch (error) {
     console.error('Could not change admin password:', error.message);
@@ -329,5 +588,18 @@ app.get('/api/order-status', async (req, res) => {
   }
 });
 
+app.use((error, req, res, next) => {
+  if (res.headersSent) return next(error);
+  if (error.type === 'entity.too.large') return res.status(413).json({ error: 'Published content is too large. Reduce embedded image size or remove images.' });
+  if (error instanceof SyntaxError && Object.prototype.hasOwnProperty.call(error, 'body')) {
+    return res.status(400).json({ error: 'Invalid JSON request.' });
+  }
+  next(error);
+});
+
 app.use(express.static(SITE_DIR, { extensions: ['html'] }));
-app.listen(PORT, () => console.log(`Butler's Pizza running at http://localhost:${PORT}`));
+if (require.main === module) {
+  app.listen(PORT, () => console.log(`Butler's Pizza running at http://localhost:${PORT}`));
+}
+
+module.exports = app;

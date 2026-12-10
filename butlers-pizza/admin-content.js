@@ -1,9 +1,70 @@
 (() => {
     const storageKey = "butlersPizzaAdminContentV1";
+    let overrides = {};
+    let hasServerContent = false;
+    let hasLegacyOverrides = false;
+    let saveQueue = Promise.resolve();
 
     const readOverrides = () => {
-        const storedContent = localStorage.getItem(storageKey);
-        return storedContent ? JSON.parse(storedContent) : {};
+        return JSON.parse(JSON.stringify(overrides));
+    };
+
+    const replaceOverrides = (content) => {
+        overrides = JSON.parse(JSON.stringify(content));
+    };
+
+    const saveOverrides = (content) => {
+        const snapshot = JSON.parse(JSON.stringify(content));
+        overrides = snapshot;
+        const save = saveQueue.catch(() => {}).then(async () => {
+            const response = await fetch("/api/admin/content", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(snapshot)
+            });
+            const result = await response.json();
+            if (!response.ok) {
+                throw new Error(result.error || "Could not publish site content.");
+            }
+            hasServerContent = true;
+            if (hasLegacyOverrides) {
+                try {
+                    localStorage.removeItem(storageKey);
+                    hasLegacyOverrides = false;
+                } catch (error) {
+                    console.error("Could not clear the old browser-saved edits.", error);
+                }
+            }
+        });
+        saveQueue = save;
+        return save;
+    };
+
+    const contentRequest = fetch("/api/site-content", { cache: "no-store" }).then(async (response) => {
+        const result = await response.json();
+        if (!response.ok) {
+            throw new Error(result.error || "Could not load published site content.");
+        }
+        if (!result.content || typeof result.content !== "object" || Array.isArray(result.content)) {
+            throw new Error("The published site content is invalid.");
+        }
+        overrides = result.content;
+        hasServerContent = Boolean(result.hasContent);
+    });
+
+    const migrateLegacyOverrides = async () => {
+        await ready;
+        if (hasServerContent) return false;
+        const legacyContent = localStorage.getItem(storageKey);
+        if (!legacyContent) return false;
+        const parsedContent = JSON.parse(legacyContent);
+        if (!parsedContent || typeof parsedContent !== "object" || Array.isArray(parsedContent)) {
+            throw new Error("The old browser-saved edits could not be read.");
+        }
+        if (Object.keys(parsedContent).length === 0) return false;
+        replaceOverrides(parsedContent);
+        hasLegacyOverrides = true;
+        return true;
     };
 
     const pageKey = (doc = document) => {
@@ -645,6 +706,7 @@
     };
 
     window.ButlersAdminContent = {
+        ready: null,
         getGalleryGroups,
         getPosterGroups,
         readPosterRow,
@@ -657,6 +719,9 @@
         syncCarouselIndicators,
         storageKey,
         readOverrides,
+        replaceOverrides,
+        saveOverrides,
+        migrateLegacyOverrides,
         pageKey,
         getEditableFields,
         getManagedGroups,
@@ -668,9 +733,17 @@
         applyOverrides
     };
 
-    if (document.readyState === "loading") {
-        document.addEventListener("DOMContentLoaded", () => applyOverrides(), { once: true });
-    } else {
+    const ready = contentRequest.then(() => {
+        if (document.readyState === "loading") {
+            return new Promise((resolve) => {
+                document.addEventListener("DOMContentLoaded", () => {
+                    applyOverrides();
+                    resolve();
+                }, { once: true });
+            });
+        }
         applyOverrides();
-    }
+    });
+    ready.catch((error) => console.error("Could not load published site content.", error));
+    window.ButlersAdminContent.ready = ready;
 })();

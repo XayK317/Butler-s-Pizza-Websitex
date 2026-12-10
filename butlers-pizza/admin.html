@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Local Admin Demo | Butler's Pizza</title>
+    <title>Admin Portal | Butler's Pizza</title>
     <link rel="icon" type="image/png" href="assets/bplogo.png">
     <link rel="stylesheet" href="admin.css">
 </head>
@@ -11,8 +11,8 @@
     <main class="admin-shell">
         <a class="back-link" href="/">Back to Butler's Pizza</a>
         <section class="auth-panel" id="auth-panel">
-            <h1>Local Admin Demo</h1>
-            <p class="demo-warning"><strong>Local content editor.</strong> Page edits are saved only in this browser and do not publish to other devices. The admin password is verified by the server and is also used for online ordering settings.</p>
+            <h1>Admin Portal</h1>
+            <p class="demo-warning"><strong>Published content editor.</strong> Edits stay in your preview until you choose Save &amp; Publish and confirm. Published edits appear to all visitors.</p>
 
             <form id="setup-form" hidden>
                 <h2>Create this browser's admin account</h2>
@@ -29,6 +29,8 @@
                 <p class="form-message" id="setup-message" role="alert" hidden></p>
             </form>
 
+            <button class="secondary-button" id="reset-request-button" type="button">Forgot admin password?</button>
+
             <form id="login-form" hidden>
                 <h2>Admin login</h2>
                 <label>Email
@@ -40,13 +42,22 @@
                 <button type="submit">Admin log in</button>
                 <p class="form-message" id="login-message" role="alert" hidden></p>
                 <p class="admin-prompt" id="admin-prompt" hidden>Are you sure you're the admin?</p>
-                <button class="secondary-button" id="reset-request-button" type="button">Forgot admin password?</button>
-                <p class="form-message" id="reset-message" role="status" hidden></p>
+            </form>
+
+            <form id="reset-request-form" hidden>
+                <h2>Reset admin password</h2>
+                <p>Enter the recovery email configured for this website. We will email a link that expires in 15 minutes.</p>
+                <label>Recovery email
+                    <input name="email" type="email" autocomplete="email" required>
+                </label>
+                <button type="submit">Email reset link</button>
+                <button class="secondary-button" id="back-to-login-button" type="button">Back to login</button>
+                <p class="form-message" id="reset-request-message" role="status" hidden></p>
             </form>
 
             <form id="reset-form" hidden>
                 <h2>Set a new password</h2>
-                <p>This local demo reset link can only be used in this browser.</p>
+                <p>Use the link sent to your recovery email. Choose a password with at least 12 characters.</p>
                 <label>New password
                     <input name="password" type="password" autocomplete="new-password" minlength="12" required>
                 </label>
@@ -62,9 +73,12 @@
             <header class="editor-header">
                 <div>
                     <h1>Content editor</h1>
-                    <p>Page edits are saved only in this browser.</p>
+                    <p>Edits stay in the preview until you confirm Save &amp; Publish.</p>
                 </div>
-                <button class="secondary-button" id="logout-button" type="button">Log out</button>
+                <div class="editor-actions">
+                    <button id="publish-edits-button" type="button" disabled>Save &amp; Publish</button>
+                    <button class="secondary-button" id="logout-button" type="button">Log out</button>
+                </div>
             </header>
             <div class="page-picker">
                 <label for="page-select">Page to edit</label>
@@ -87,7 +101,7 @@
 
                         <div id="photo-downloads" hidden>
                             <p class="crop-title">Download menu pictures</p>
-                            <p id="photo-download-status">Save an edit to enable the downloads.</p>
+                            <p id="photo-download-status">Stage a poster edit to enable the downloads.</p>
                             <button class="secondary-button" type="button" data-download-poster="0" disabled>Download Signature Pizzas</button>
                             <button class="secondary-button" type="button" data-download-poster="1" disabled>Download Lunch Special</button>
                             <button class="secondary-button" type="button" data-download-poster="2" disabled>Download Sandwiches</button>
@@ -199,6 +213,23 @@
                 <div class="dialog-actions">
                     <button class="secondary-button" type="button" id="order-mode-no">No</button>
                     <button type="button" id="order-mode-yes">Yes</button>
+                </div>
+            </dialog>
+            <dialog id="publish-confirmation" aria-labelledby="publish-confirmation-title">
+                <h2 id="publish-confirmation-title">Publish these edits?</h2>
+                <p>Your changes will be saved on the server and become visible to visitors.</p>
+                <div class="dialog-actions">
+                    <button class="secondary-button" type="button" id="cancel-publish">Keep editing</button>
+                    <button type="button" id="confirm-publish">Yes, publish edits</button>
+                </div>
+            </dialog>
+            <dialog id="publish-complete" aria-labelledby="publish-complete-title">
+                <h2 id="publish-complete-title">Edits are live</h2>
+                <p>What would you like to do next?</p>
+                <div class="dialog-actions">
+                    <button class="secondary-button" type="button" id="continue-editing">Continue editing</button>
+                    <button class="secondary-button" type="button" id="logout-after-publish">Log out</button>
+                    <button type="button" id="return-to-website">Return to Butler's Pizza</button>
                 </div>
             </dialog>
         </section>

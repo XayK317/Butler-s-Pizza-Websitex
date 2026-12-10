@@ -162,7 +162,9 @@ textarea {
     margin-top: 10px;
 }
 
-#order-mode-confirm {
+#order-mode-confirm,
+#publish-confirmation,
+#publish-complete {
     width: min(420px, calc(100% - 32px));
     padding: 24px;
     border: 1px solid #8e8879;
@@ -171,13 +173,16 @@ textarea {
     color: #f4efdb;
 }
 
-#order-mode-confirm::backdrop {
+#order-mode-confirm::backdrop,
+#publish-confirmation::backdrop,
+#publish-complete::backdrop {
     background: rgb(0 0 0 / 70%);
 }
 
 .dialog-actions {
     display: flex;
     justify-content: flex-end;
+    flex-wrap: wrap;
     gap: 10px;
 }
 
@@ -196,6 +201,19 @@ textarea {
 
 .editor-header {
     padding: 18px 0;
+}
+
+.editor-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.editor-actions button:disabled {
+    border-color: #6f695b;
+    background: #4a463d;
+    color: #d9d2bd;
+    cursor: not-allowed;
 }
 
 .editor-header h1,
@@ -347,5 +365,18 @@ textarea {
 
     .page-picker select {
         width: 100%;
+    }
+
+    .editor-header {
+        align-items: flex-start;
+        flex-direction: column;
+    }
+
+    .editor-actions {
+        width: 100%;
+    }
+
+    .editor-actions button {
+        flex: 1;
     }
 }
