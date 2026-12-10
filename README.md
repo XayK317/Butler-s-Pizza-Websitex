@@ -3,8 +3,8 @@
 ## Open the admin page
 
 1. Open the public website.
-2. Hold **Ctrl**, tap **A**, then tap **D** within 2.5 seconds without releasing Ctrl.
-3. Log in on the Admin Portal. Bookmark the public website if you wish, but do not bookmark the admin page; use the shortcut to open it.
+2. Hold **Ctrl** + **A** + **D** within 2.5 seconds without releasing Ctrl.
+3. Log in on the Admin Portal. Bookmark the public website if you wish, but do not bookmark the admin page; use the shortcut to open it. If you bookmark the site when attempting to log onto the admin portal, retry access attempt.
 
 On the first visit in a browser, create its local admin account. Use the same email as the server's `ADMIN_EMAIL` recovery setting and the server's admin password. The account email is stored only in that browser.
 
@@ -36,18 +36,17 @@ Email recovery works only when `ADMIN_EMAIL`, `PUBLIC_SITE_URL`, and SMTP settin
 
 ## Send website forms to the admin email
 
-The admin login email is saved in the browser; it does not automatically control form delivery. The catering and job-application forms currently send through FormSubmit to `3dbutlerpizza@att.net`.
+The admin login email is saved in the browser; it does not automatically control form delivery. The catering and job-application forms currently send through FormSubmit to `3dbutlerpizza@att.net`. There is no FormSubmit dashboard setting to connect the admin account; the recipient is set in each form's HTML.
 
-To send forms to a different inbox, change the recipient in the FormSubmit `action` in both `butlers-pizza/catering.html` and `butlers-pizza/faq.html`, publish the site, then complete FormSubmit's one-time inbox activation. Set `ADMIN_EMAIL` to the same inbox if it should also receive password-reset links. Test both forms after activation.
+To send forms to the admin inbox:
 
-## Run locally
+1. In `butlers-pizza/catering.html` and `butlers-pizza/faq.html`, change each form's `action` to `https://formsubmit.co/your-admin-email@example.com`. Replace the example address with the admin inbox.
+2. Deploy the changed files to the website.
+3. Submit each form once. If FormSubmit sends an activation email to that inbox, open it and click its activation link.
+4. Submit both forms again to confirm the messages arrive.
 
-1. Install Node.js, then run `npm install`.
-2. Copy `.env.example` to `.env` and set your local admin password and email.
-3. Run `npm run build:css`, then `npm start`.
-4. Open `http://localhost:8080`.
+Set the server's `ADMIN_EMAIL` to the same inbox if it should also receive password-reset links.
 
-Never commit `.env` or put passwords, SMTP credentials, or payment keys in website files.
 
 ## Put the site on GoDaddy
 
