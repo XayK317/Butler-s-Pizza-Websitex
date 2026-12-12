@@ -66,10 +66,10 @@
   overflow: hidden;
   padding-inline: var(--wide-page-inset);
   background-color: var(--bg-hero-yellow);
-  background-image: linear-gradient(rgba(244, 171, 46, 0.84), rgba(244, 171, 46, 0.84)), url("assets/butlers-brick-wall.jpg"), url("assets/butlers-brick-texture.jpg");
+  background-image: linear-gradient(rgba(244, 171, 46, 0.8), rgba(244, 171, 46, 0.8)), url("assets/butlershero.png");
   background-position: center;
-  background-repeat: no-repeat, no-repeat, repeat;
-  background-size: 100% 100%, contain, min(25%, 259.3px) auto;
+  background-repeat: no-repeat;
+  background-size: cover;
 }
 
 .quote-section {
