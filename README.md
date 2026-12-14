@@ -100,6 +100,16 @@ You do **not** need to transfer the domain registration or buy a new domain. Kee
 
 GoDaddy documents a managed database for published apps and encrypted app secrets. This code stores admin passwords as salted hashes and reset tokens as hashes; it never stores the MySQL password in the database or source code. Database records and GoDaddy Secrets are separate: the app connects using the credentials in Secrets. GoDaddy's backup and retention details depend on its current plan; confirm automated backup/restore coverage and configure a regular backup before relying on the database as the only copy. Keep backups encrypted and access-restricted. Do not put database credentials, admin data, or backups in `public/assets`.
 
+### Update code after the site is live
+
+1. Make the code change in VS Code (or ask Copilot to help) and test it locally.
+2. Back up the database before deploying; see the backup instructions below.
+3. Commit and push the tested change to the GitHub branch connected to GoDaddy. Keep passwords, `.env`, database exports, and other secrets out of GitHub; use GoDaddy **Secrets** for server credentials.
+4. Open the app in GoDaddy, select **GitHub** > **Pull from remote**, and preview the changes. When ready, select **Publish**, then **Publish** again. See [GoDaddy's GitHub sync instructions](https://www.godaddy.com/help/sync-my-nodejs-app-with-github-using-godaddy-hosting-43132).
+5. Check the live website and affected features after publishing.
+
+For routine menu and specials changes, use the live site's admin portal and choose **Save & Publish** instead; a code deployment is not needed. Local code changes do not reach the live site until they are pushed and deployed.
+
 ### Back up and protect the MySQL data
 
 The app does **not** create or schedule backups. GoDaddy's encrypted **Secrets** protect connection credentials; they do not encrypt a SQL export or prove that the managed Node.js database is included in cPanel backups. Confirm GoDaddy's backup coverage, restore steps, and retention period for this specific Node.js app database.
