@@ -548,7 +548,7 @@
         }
         const siblings = getManagedGroups(doc).filter((other) => sharedKeyOf(other) === key);
         const columns = siblings.map((other) => (
-            other === group ? records : Array.from(other.node.querySelectorAll(other.itemSelector)).map(readMenuRecord)
+            other.node === group.node ? records : Array.from(other.node.querySelectorAll(other.itemSelector)).map(readMenuRecord)
         ));
         const all = columns.flat();
         content.__shared = content.__shared || {};
@@ -727,6 +727,7 @@
         getManagedGroups,
         saveGroupRecords,
         readMenuRecord,
+        setMenuItem,
         createGroupItem,
         setPlainText,
         safeUrl,

@@ -20,6 +20,8 @@ On the first visit in a browser, create its local admin account. Use the same em
 3. Cancel to keep editing. Choose **Continue editing**, **Log out**, or **Return to Butler's Pizza** after publishing.
 4. If you leave with unpublished edits, confirm whether to discard them.
 
+Lunch items edited on Home, Menu, or Lunch Specials are shared across those pages and website ordering after publishing. Menu item prices and coupon choices in website ordering also use published edits. Customers may need to refresh an open ordering page; items already in a cart must be re-added if their price changes. Heartland is a separate ordering system and must be updated there separately.
+
 ## Switch the ordering button
 
 In the admin editor, open the ordering settings, select **Heartland** or **Website ordering**, enter the admin password, and confirm. Heartland is the current default. Website ordering requires its payment and order settings to be configured before customers use it.

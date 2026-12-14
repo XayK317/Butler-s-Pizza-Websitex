@@ -71,16 +71,23 @@
       frame.setAttribute('aria-hidden', 'true');
       frame.tabIndex = -1;
       const timer = setTimeout(() => { clearInterval(poll); frame.remove(); reject(new Error('timeout')); }, 10000);
-      // Poll for DOMContentLoaded rather than load, so slow third-party embeds (the map) can't stall the menu.
+      // Wait for published edits, without waiting for slow third-party embeds.
       const poll = setInterval(() => {
         let doc = null;
         try { doc = frame.contentDocument; } catch (e) { /* not ready */ }
-        if (!doc || doc.location.href === 'about:blank' || doc.readyState === 'loading' || !doc.querySelector('.menu-item')) return;
+        const content = frame.contentWindow?.ButlersAdminContent;
+        if (!doc || doc.location.href === 'about:blank' || doc.readyState === 'loading' || !content?.ready) return;
         clearInterval(poll);
-        clearTimeout(timer);
-        setTimeout(() => resolve({ doc, frame }), 100);
+        content.ready.then(() => {
+          clearTimeout(timer);
+          resolve({ doc, frame });
+        }, (error) => {
+          clearTimeout(timer);
+          frame.remove();
+          reject(error);
+        });
       }, 50);
-      frame.onerror = () => { clearInterval(poll); clearTimeout(timer); reject(new Error('load failed')); };
+      frame.onerror = () => { clearInterval(poll); clearTimeout(timer); frame.remove(); reject(new Error('load failed')); };
       frame.src = url;
       document.body.appendChild(frame);
     });
@@ -98,22 +105,24 @@
       })).filter((c) => c.items.length);
       menu.frame.remove();
 
-      try {
-        const sp = await loadFrame('/specials');
-        const lunchItems = readItems(sp.doc, '.menu-columns div.menu-item');
-        const existing = categories.find((c) => c.lunch);
-        if (existing) {
-          lunchItems.forEach((i) => {
-            if (!existing.items.some((e) => e.name.toLowerCase() === i.name.toLowerCase())) existing.items.push(i);
-          });
-        } else if (lunchItems.length) {
-          categories.unshift({ id: 'lunch-specials', title: 'Lunch Specials', lunch: true, items: lunchItems });
-        }
-        const couponSection = sp.doc.getElementById('coupon-heading')?.parentElement || sp.doc;
-        coupons = Array.from(couponSection.querySelectorAll('article.menu-item h3'))
-          .map((h) => h.textContent.trim()).filter(Boolean);
+      const sp = await loadFrame('/specials');
+      const lunchItems = readItems(sp.doc, 'main.menu-page-content > .menu-columns .menu-item');
+      const existing = categories.find((c) => c.lunch);
+      if (existing) {
+        lunchItems.forEach((i) => {
+          if (!existing.items.some((e) => e.name.toLowerCase() === i.name.toLowerCase())) existing.items.push(i);
+        });
+      } else if (lunchItems.length) {
+        categories.unshift({ id: 'lunch-specials', title: 'Lunch Specials', lunch: true, items: lunchItems });
+      }
+      const couponSection = sp.doc.getElementById('coupon-heading')?.parentElement;
+      if (!couponSection) {
         sp.frame.remove();
-      } catch (e) { /* specials are optional */ }
+        throw new Error('Coupon section not found.');
+      }
+      coupons = Array.from(couponSection.querySelectorAll('.menu-item h3'))
+        .map((h) => h.textContent.trim()).filter(Boolean);
+      sp.frame.remove();
 
       categories.sort((a, b) => (b.lunch ? 1 : 0) - (a.lunch ? 1 : 0));
       if (!categories.length) throw new Error('empty');
@@ -126,6 +135,7 @@
       });
       renderMenu();
     } catch (e) {
+      console.error('Could not load the published ordering menu.', e);
       status.textContent = "We couldn't load the menu right now. Please call 317-600-5463 to order.";
     }
   }

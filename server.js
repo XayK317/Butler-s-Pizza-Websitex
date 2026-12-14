@@ -49,22 +49,47 @@ function parsePrices(text) {
   return (text.match(/\$\s*\d+(?:\.\d{1,2})?/g) || []).map((p) => cents(parseFloat(p.replace(/[$\s]/g, ''))));
 }
 
-function loadMenuPrices() {
+function loadMenuPrices(content) {
   const map = new Map();
-  const read = (file, selector) => {
-    const $ = cheerio.load(fs.readFileSync(path.join(SITE_DIR, file), 'utf8'));
-    $(selector).each((_, el) => {
-      const name = $(el).find('h3').first().text().trim().toLowerCase();
-      const prices = parsePrices($(el).find('.item-price').first().text());
-      if (name && prices.length) map.set(name, [...(map.get(name) || []), ...prices]);
-    });
+  const add = (name, price) => {
+    if (typeof name !== 'string' || typeof price !== 'string') return;
+    name = name.trim().toLowerCase();
+    const prices = parsePrices(price);
+    if (name && prices.length) map.set(name, [...(map.get(name) || []), ...prices]);
   };
-  read('menu.html', '.menu-category .menu-category-items .menu-item');
-  read('specials.html', '.menu-columns div.menu-item');
+  const addRecords = (records) => records.forEach((record) => {
+    if (record && typeof record === 'object') add(record.title, record.price);
+  });
+  const $ = cheerio.load(fs.readFileSync(path.join(SITE_DIR, 'menu.html'), 'utf8'));
+  $('.menu-category').each((_, section) => {
+    const id = $(section).attr('id');
+    const shared = id === 'lunch-specials' ? content.__shared?.lunch?.records : null;
+    const records = Array.isArray(shared) ? shared : content['menu.html']?.lists?.[`category-${id}`];
+    if (Array.isArray(records)) {
+      addRecords(records);
+    } else {
+      $(section).find('.menu-category-items .menu-item').each((_, item) => {
+        add($(item).find('h3').first().text(), $(item).find('.item-price').first().text());
+      });
+    }
+  });
+  if (!Array.isArray(content.__shared?.lunch?.records)) {
+    const specials = cheerio.load(fs.readFileSync(path.join(SITE_DIR, 'specials.html'), 'utf8'));
+    specials('main.menu-page-content > .menu-columns > .menu-column').each((index, column) => {
+      const records = content['specials.html']?.lists?.[`special-lunch-${index}`];
+      if (Array.isArray(records)) {
+        addRecords(records);
+      } else {
+        specials(column).find('.menu-item').each((_, item) => {
+          add(specials(item).find('h3').first().text(), specials(item).find('.item-price').first().text());
+        });
+      }
+    });
+  }
   return map;
 }
 
-function buildOrder(body) {
+function buildOrder(body, content) {
   const fail = (m) => { throw Object.assign(new Error(m), { status: 400 }); };
   const name = String(body.name || '').trim().slice(0, 60);
   const phone = String(body.phone || '').trim().slice(0, 20);
@@ -76,7 +101,7 @@ function buildOrder(body) {
   const pickup = new Date(body.pickup);
   if (isNaN(pickup)) fail('Please choose a pickup time.');
 
-  const menu = loadMenuPrices();
+  const menu = loadMenuPrices(content);
   const lines = body.lines.map((l) => {
     const qty = parseInt(l.qty, 10);
     const price = cents(Number(l.price));
@@ -504,7 +529,8 @@ app.post('/api/admin/password', rateLimit, async (req, res) => {
 app.post('/api/order', rateLimit, async (req, res) => {
   if (activeOrderMode !== 'website') return res.status(403).json({ error: 'Please order through Heartland.' });
   try {
-    const order = buildOrder(req.body);
+    const content = await dataStore.getState('site_content', {});
+    const order = buildOrder(req.body, content);
     order.number = await dataStore.nextOrderNumber();
     order.placedAt = new Date().toISOString();
 
