@@ -1,5 +1,10 @@
 # Butler's Pizza Website
 
+
+## Run Site
+npm ci installs the project’s dependencies; you only need it the first time, or after dependencies change. npm start runs the full Express app. Then open http://localhost:8080 in your browser. Keep the terminal open while using the site; press Ctrl+C there to stop it.
+
+
 ## Open the admin page
 
 1. Open the public website.
